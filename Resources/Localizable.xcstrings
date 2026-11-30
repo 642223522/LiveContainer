@@ -31444,6 +31444,23 @@
         }
       }
     },
+    "lc.home.install" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Install App"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装软件"
+          }
+        }
+      }
+    },
     "lc.tabView.tweaks" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31534,7 +31551,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "模块"
+            "value" : "插件"
           }
         },
         "zh-Hant" : {

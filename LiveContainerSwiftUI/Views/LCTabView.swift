@@ -22,32 +22,38 @@ struct LCTabView: View {
     let pub = NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)
     
     var body: some View {
-        TabView(selection: $sharedModel.selectedTab) {
-            if DataManager.shared.model.multiLCStatus != 2 {
-                LCSourcesView()
-                    .tabItem {
-                        Label("lc.tabView.sources".loc, systemImage: "books.vertical")
-                    }
-                    .tag(LCTabIdentifier.sources)
-            }
-            LCAppListView()
-                .tabItem {
-                    Label("lc.tabView.apps".loc, systemImage: "square.stack.3d.up.fill")
-                }
-                .tag(LCTabIdentifier.apps)
-            if DataManager.shared.model.multiLCStatus != 2 {
+        ZStack {
+            if sharedModel.selectedTab == .apps {
+                LCAppListView()
+            } else if sharedModel.selectedTab == .tweaks {
                 LCTweaksView()
-                    .tabItem{
-                        Label("lc.tabView.tweaks".loc, systemImage: "wrench.and.screwdriver")
-                    }
-                    .tag(LCTabIdentifier.tweaks)
+            } else if sharedModel.selectedTab == .settings {
+                LCSettingsView()
+            } else {
+                // .home (and legacy .sources, whose page was removed) show the desktop
+                LCHomeView()
             }
-            
-            LCSettingsView()
-                .tabItem {
-                    Label("lc.tabView.settings".loc, systemImage: "gearshape.fill")
+
+            if sharedModel.selectedTab != .home && sharedModel.selectedTab != .sources {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Button {
+                            sharedModel.selectedTab = .home
+                        } label: {
+                            Image(systemName: "house.fill")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundColor(.primary)
+                                .frame(width: 52, height: 52)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .shadow(color: .black.opacity(0.25), radius: 6, x: 0, y: 2)
+                        }
+                        .padding(.trailing, 18)
+                        .padding(.bottom, 18)
+                    }
                 }
-                .tag(LCTabIdentifier.settings)
+            }
         }
         .downloadAlert(helper: downloadHelper)
         .environmentObject(downloadHelper)
@@ -135,7 +141,7 @@ struct LCTabView: View {
             case "certificate":
                 sharedModel.selectedTab = .settings
             case "source":
-                sharedModel.selectedTab = .sources
+                sharedModel.selectedTab = .home
             default:
                 return
             }
@@ -270,5 +276,441 @@ struct LCTabView: View {
             return
         }
         LCUtils.appGroupUserDefault.set(bookmark, forKey: "LCLaunchExtensionPrivateDocBookmark")
+    }
+}
+
+// MARK: - Duo launcher home (desktop-style, no tab bar)
+struct LCHomeView: View, LCAppModelDelegate {
+    @EnvironmentObject var sharedModel: SharedModel
+    @EnvironmentObject var sharedAppSortManager: LCAppSortManager
+    @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) private var darkModeIcon = false
+
+    @State private var errorShow = false
+    @State private var errorInfo = ""
+
+    @State private var jitLog = ""
+    @StateObject private var jitAlert = YesNoHelper()
+    @StateObject private var runWhenMultitaskAlert = YesNoHelper()
+
+    @StateObject private var uninstallConfirm = YesNoHelper()
+    @StateObject private var deleteDataConfirm = YesNoHelper()
+    @State private var pendingUninstall: LCAppModel?
+
+    @State private var selectedApp: LCAppModel?
+    @State private var appSettingsShow = false
+
+    private let columns = [GridItem(.adaptive(minimum: 80, maximum: 100), spacing: 16)]
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.34, green: 0.51, blue: 0.68),
+                    Color(red: 0.60, green: 0.61, blue: 0.59),
+                    Color(red: 0.82, green: 0.70, blue: 0.51)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 24) {
+                    ForEach(sharedAppSortManager.sortedApps, id: \.self) { app in
+                        homeAppCell(app)
+                    }
+
+                    systemCell(
+                        title: "lc.home.install".loc,
+                        colors: [Color(red: 0.10, green: 0.45, blue: 0.96), Color(red: 0.16, green: 0.72, blue: 0.96)],
+                        systemImage: "plus"
+                    ) {
+                        sharedModel.selectedTab = .apps
+                    }
+
+                    if sharedModel.multiLCStatus != 2 {
+                        systemCell(
+                            title: "lc.tabView.tweaks".loc,
+                            colors: [Color(red: 0.60, green: 0.34, blue: 0.96), Color(red: 0.92, green: 0.40, blue: 0.64)],
+                            systemImage: "puzzlepiece.extension.fill"
+                        ) {
+                            sharedModel.selectedTab = .tweaks
+                        }
+                    }
+
+                    systemCell(
+                        title: "lc.tabView.settings".loc,
+                        colors: [Color(red: 0.56, green: 0.57, blue: 0.61), Color(red: 0.34, green: 0.35, blue: 0.39)],
+                        systemImage: "gearshape.fill"
+                    ) {
+                        sharedModel.selectedTab = .settings
+                    }
+                }
+                .padding(.horizontal, 22)
+                .padding(.top, 30)
+                .padding(.bottom, 36)
+            }
+        }
+        .onAppear {
+            for app in sharedModel.apps {
+                app.delegate = self
+            }
+            for app in sharedModel.hiddenApps {
+                app.delegate = self
+            }
+        }
+        .alert("lc.common.error".loc, isPresented: $errorShow) {
+            Button("lc.common.ok".loc, action: {})
+            Button("lc.common.copy".loc, action: {
+                UIPasteboard.general.string = errorInfo
+            })
+        } message: {
+            Text(errorInfo)
+        }
+        .alert("lc.webView.runApp".loc, isPresented: $runWhenMultitaskAlert.show) {
+            Button(role: .destructive) {
+                runWhenMultitaskAlert.close(result: true)
+            } label: {
+                Text("lc.common.continue".loc)
+            }
+            Button("lc.common.cancel".loc, role: .cancel) {
+                runWhenMultitaskAlert.close(result: false)
+            }
+        } message: {
+            Text("lc.appBanner.confirmRunWhenMultitasking".loc)
+        }
+        .alert("lc.appBanner.confirmUninstallTitle".loc, isPresented: $uninstallConfirm.show) {
+            Button("lc.appBanner.uninstall".loc, role: .destructive) {
+                uninstallConfirm.close(result: true)
+            }
+            Button("lc.common.cancel".loc, role: .cancel) {
+                uninstallConfirm.close(result: false)
+            }
+        } message: {
+            Text("lc.appBanner.confirmUninstallMsg %@".localizeWithFormat(pendingUninstall?.displayName ?? ""))
+        }
+        .alert("lc.appBanner.deleteDataTitle".loc, isPresented: $deleteDataConfirm.show) {
+            Button("lc.common.delete".loc, role: .destructive) {
+                deleteDataConfirm.close(result: true)
+            }
+            Button("lc.common.no".loc, role: .cancel) {
+                deleteDataConfirm.close(result: false)
+            }
+        } message: {
+            Text("lc.appBanner.deleteDataMsg %@".localizeWithFormat(pendingUninstall?.displayName ?? ""))
+        }
+        .sheet(isPresented: $jitAlert.show, onDismiss: {
+            jitAlert.close(result: false)
+        }) {
+            JITEnablingModal
+        }
+        .onChange(of: jitAlert.show) { newValue in
+            sharedModel.isJITModalOpen = newValue
+        }
+        .sheet(isPresented: $appSettingsShow) {
+            if let selectedApp {
+                NavigationView {
+                    LCAppSettingsView(model: selectedApp)
+                }
+                .navigationViewStyle(StackNavigationViewStyle())
+            }
+        }
+    }
+
+    private func homeAppCell(_ app: LCAppModel) -> some View {
+        VStack(spacing: 5) {
+            IconImageView(icon: app.appInfo.iconIsDarkIcon(darkModeIcon) ?? UIImage())
+                .frame(width: 62, height: 62)
+            Text(app.displayName)
+                .font(.system(size: 12))
+                .foregroundColor(.white)
+                .shadow(color: .black.opacity(0.5), radius: 2, x: 0, y: 1)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .frame(height: 30, alignment: .top)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            Task { await launch(app) }
+        }
+        .contextMenu {
+            Button {
+                Task { await launch(app) }
+            } label: {
+                Label("lc.appBanner.run".loc, systemImage: "play.fill")
+            }
+            Button {
+                Task { await launch(app, multitask: !app.shouldLaunchInMultitaskMode) }
+            } label: {
+                Label(app.shouldLaunchInMultitaskMode ? "lc.appBanner.run".loc : "lc.appBanner.multitask".loc, systemImage: app.shouldLaunchInMultitaskMode ? "play.fill" : "macwindow.badge.plus")
+            }
+            if app.uiContainers.count > 1 {
+                Menu("Containers") {
+                    ForEach(app.uiContainers, id: \.folderName) { container in
+                        Button {
+                            app.uiSelectedContainer = container
+                        } label: {
+                            if container == app.uiSelectedContainer {
+                                Label(container.name, systemImage: "checkmark")
+                            } else {
+                                Text(container.name)
+                            }
+                        }
+                    }
+                }
+            }
+            if !app.uiIsShared, app.uiSelectedContainer != nil {
+                Button {
+                    openDataFolder(app)
+                } label: {
+                    Label("lc.appBanner.openDataFolder".loc, systemImage: "folder")
+                }
+            }
+            Button {
+                selectedApp = app
+                appSettingsShow = true
+            } label: {
+                Label("lc.tabView.settings".loc, systemImage: "gear")
+            }
+            if !app.uiIsShared {
+                Button(role: .destructive) {
+                    Task { await uninstall(app) }
+                } label: {
+                    Label("lc.appBanner.uninstall".loc, systemImage: "trash")
+                }
+            }
+        }
+    }
+
+    private func systemCell(title: String, colors: [Color], systemImage: String, action: @escaping () -> Void) -> some View {
+        VStack(spacing: 5) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+                Image(systemName: systemImage)
+                    .font(.system(size: 27, weight: .semibold))
+                    .foregroundColor(.white)
+            }
+            .frame(width: 62, height: 62)
+            Text(title)
+                .font(.system(size: 12))
+                .foregroundColor(.white)
+                .shadow(color: .black.opacity(0.5), radius: 2, x: 0, y: 1)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .frame(height: 30, alignment: .top)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: action)
+    }
+
+    private func launch(_ app: LCAppModel, multitask: Bool? = nil) async {
+        if app.appInfo.isLocked && !sharedModel.isHiddenAppUnlocked {
+            do {
+                if !(try await LCUtils.authenticateUser()) {
+                    return
+                }
+            } catch {
+                errorInfo = error.localizedDescription
+                errorShow = true
+                return
+            }
+        }
+        do {
+            try await app.runApp(multitask: multitask)
+        } catch {
+            errorInfo = error.localizedDescription
+            errorShow = true
+        }
+    }
+
+    private func openDataFolder(_ app: LCAppModel) {
+        guard let folderName = app.uiSelectedContainer?.folderName,
+              let url = URL(string: "shareddocuments://\(LCPath.dataPath.path)/\(folderName)") else {
+            return
+        }
+        UIApplication.shared.open(url)
+    }
+
+    private func uninstall(_ app: LCAppModel) async {
+        pendingUninstall = app
+        guard await uninstallConfirm.open() == true else {
+            pendingUninstall = nil
+            return
+        }
+        var shouldRemoveAppFolders = false
+        let containers = app.appInfo.containers
+        if !containers.isEmpty {
+            shouldRemoveAppFolders = await deleteDataConfirm.open() == true
+        }
+        do {
+            guard let bundlePath = app.appInfo.bundlePath() else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            let fileManager = FileManager.default
+            try fileManager.removeItem(atPath: bundlePath)
+            sharedModel.apps.removeAll { $0 == app }
+            sharedModel.hiddenApps.removeAll { $0 == app }
+            if shouldRemoveAppFolders {
+                for container in containers {
+                    let dataUUID = container.folderName
+                    try fileManager.removeItem(at: LCPath.dataPath.appendingPathComponent(dataUUID))
+                    LCUtils.removeAppKeychain(dataUUID: dataUUID)
+                    sharedModel.appDataFolderNames.removeAll { $0 == dataUUID }
+                }
+            }
+        } catch {
+            errorInfo = error.localizedDescription
+            errorShow = true
+        }
+        pendingUninstall = nil
+    }
+
+    // MARK: LCAppModelDelegate
+    func closeNavigationView() {
+        appSettingsShow = false
+    }
+
+    func changeAppVisibility(app: LCAppModel) {
+        DispatchQueue.main.async {
+            if app.appInfo.isHidden {
+                sharedModel.apps.removeAll { $0 == app }
+                if !sharedModel.hiddenApps.contains(app) {
+                    sharedModel.hiddenApps.append(app)
+                }
+                UserDefaults.lcShared().mutableArrayValue(forKey: "LCGuestURLSchemes")
+                    .removeObjects(in: app.appInfo.urlSchemes() as! [Any])
+            } else {
+                sharedModel.hiddenApps.removeAll { $0 == app }
+                if !sharedModel.apps.contains(app) {
+                    sharedModel.apps.append(app)
+                }
+                UserDefaults.lcShared().mutableArrayValue(forKey: "LCGuestURLSchemes")
+                    .addObjects(from: app.appInfo.urlSchemes() as! [Any])
+            }
+        }
+    }
+
+    func showRunWhenMultitaskAlert() async -> Bool? {
+        return await runWhenMultitaskAlert.open()
+    }
+
+    func jitLaunch(appName: String, classicMode: UInt) async {
+        await jitLaunch(withScript: "", appName: appName, classicMode: classicMode)
+    }
+
+    func jitLaunch(withScript script: String, appName: String, classicMode: UInt) async {
+        await MainActor.run {
+            jitLog = ""
+        }
+        let enableJITTask = Task {
+            let _ = await LCUtils.askForJIT(withScript: script, appName: appName, classicMode: classicMode) { newMsg in
+                Task { await MainActor.run {
+                    self.jitLog += "\(newMsg)\n"
+                }}
+            }
+            guard let _ = JITEnablerType(rawValue: LCUtils.appGroupUserDefault.integer(forKey: "LCJITEnablerType")) else {
+                return
+            }
+        }
+        guard let result = await jitAlert.open(), result else {
+            UserDefaults.standard.removeObject(forKey: "selected")
+            enableJITTask.cancel()
+            return
+        }
+        LCSharedUtils.launchToGuestApp(withClassicMode: classicMode)
+    }
+
+    func jitLaunch(withPID pid: Int, withScript script: String? = nil, appName: String) async {
+        await MainActor.run {
+            let encodedData = script?.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)
+            if let jitEnabler = JITEnablerType(rawValue: LCUtils.appGroupUserDefault.integer(forKey: "LCJITEnablerType")) {
+                if jitEnabler == .StosDebug || jitEnabler == .StosDebugLC {
+                    let encoded = encodedData.map { "&script=\($0)" } ?? ""
+                    if jitEnabler == .StosDebugLC {
+                        if sharedModel.apps.contains(where: { app in
+                            return app.appInfo.urlSchemes().contains("stosdebug") &&
+                            (sharedModel.multiLCStatus != 2 || app.appInfo.isShared)
+                        }) {
+                            if let url = URL(string: "stosdebug://enableJIT?bundleId=\(Bundle.main.bundleIdentifier!)&appName=\(appName)&pid=\(pid)&relaunchApp=false& forcePID=true\(encoded)") {
+                                // hand off to the app list page, which owns the web-view flow
+                                UserDefaults.standard.set(url.absoluteString, forKey: "webPageToOpen")
+                                sharedModel.selectedTab = .apps
+                            }
+                        } else {
+                            errorInfo = "StosDebug is not found. Please install it first and switch it to shared app."
+                            errorShow = true
+                            return
+                        }
+                    } else {
+                        if let url = URL(string: "stosdebug://enableJIT?bundleId=\(Bundle.main.bundleIdentifier!)&appName=\(appName)&pid=\(pid)&forcePID=true\(encoded)") {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                    return
+                }
+
+                let encoded = encodedData.map { "&script-data=\($0)" } ?? ""
+                if let url = URL(string: "stikjit://enable-jit?bundle-id=\(Bundle.main.bundleIdentifier!)&pid=\(pid)\(encoded)") {
+                    if jitEnabler == .StikJITLC {
+                        if sharedModel.apps.contains(where: { app in
+                            return app.appInfo.urlSchemes().contains("stikjit") &&
+                            (sharedModel.multiLCStatus != 2 || app.appInfo.isShared)
+                        }) {
+                            UserDefaults.standard.set(url.absoluteString, forKey: "webPageToOpen")
+                            sharedModel.selectedTab = .apps
+                        } else {
+                            errorInfo = "StikDebug is not found. Please install it first and switch it to shared app."
+                            errorShow = true
+                            return
+                        }
+                    } else {
+                        UIApplication.shared.open(url)
+                    }
+                }
+            }
+        }
+    }
+
+    var JITEnablingModal: some View {
+        NavigationView {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    Text("lc.appBanner.waitForJitMsg".loc)
+                        .padding(.vertical)
+                        .id(0)
+                    HStack {
+                        Text(jitLog)
+                            .font(.system(size: 12).monospaced())
+                            .fixedSize(horizontal: false, vertical: false)
+                            .textSelection(.enabled)
+                        Spacer()
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal)
+                .onAppear {
+                    proxy.scrollTo(0)
+                }
+            }
+            .navigationTitle("lc.appBanner.waitForJitTitle".loc)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("lc.common.cancel".loc, role: .cancel) {
+                        jitAlert.close(result: false)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        jitAlert.close(result: true)
+                    } label: {
+                        Text("lc.appBanner.jitLaunchNow".loc)
+                    }
+                }
+            }
+        }
     }
 }
