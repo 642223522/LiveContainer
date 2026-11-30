@@ -280,7 +280,7 @@ struct LCTabView: View {
     }
 }
 
-// MARK: - Duo launcher home (desktop-style, paged slot grid, no tab bar)
+// MARK: - Duo launcher home (desktop-style, paged slot grid, custom drag)
 private enum LCDesktopItemKind {
     case app
     case install
@@ -295,38 +295,13 @@ private struct LCDesktopItem: Identifiable {
     var pos: Int = 0
 }
 
-private struct LCDesktopSlotDropDelegate: DropDelegate {
-    let slot: Int
-    @Binding var items: [LCDesktopItem]
-    @Binding var draggingId: String?
-    let onDropFinished: () -> Void
-
-    func dropEntered(info: DropInfo) {
-        guard let draggingId = draggingId,
-              let fromIdx = items.firstIndex(where: { $0.id == draggingId }) else {
-            return
-        }
-        if items[fromIdx].pos == slot {
-            return
-        }
-        withAnimation(.easeInOut(duration: 0.2)) {
-            if let targetIdx = items.firstIndex(where: { $0.pos == slot }) {
-                items[targetIdx].pos = items[fromIdx].pos
-            }
-            items[fromIdx].pos = slot
-            items.sort { $0.pos < $1.pos }
-        }
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        return DropProposal(operation: .move)
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        draggingId = nil
-        onDropFinished()
-        return true
-    }
+private struct LCGridMetrics {
+    let cols: Int
+    let rows: Int
+    let capacity: Int
+    let cellW: CGFloat
+    let width: CGFloat
+    let height: CGFloat
 }
 
 struct LCHomeView: View, LCAppModelDelegate {
@@ -353,7 +328,15 @@ struct LCHomeView: View, LCAppModelDelegate {
     @State private var currentPage = 0
     @State private var editing = false
     @State private var jiggleOn = false
-    @State private var draggingId: String?
+
+    // custom drag state (edit mode): the dragged icon floats and follows the finger
+    @State private var dragItemId: String?
+    @State private var dragLocation: CGPoint = .zero
+    @State private var dragOffset: CGSize = .zero
+    @State private var dragOriginSlot = 0
+    @State private var dragHoverSlot: Int?
+    @State private var edgeDwellDir = 0
+    @State private var edgeDwellSince: Date?
 
     var body: some View {
         ZStack {
@@ -373,16 +356,30 @@ struct LCHomeView: View, LCAppModelDelegate {
                 let cols = max(1, Int((availableW + 16) / 96))
                 let availableH = geo.size.height - 66
                 let rows = max(1, Int((availableH + 24) / 121))
-                let capacity = cols * rows
-                let pageCount = max(1, ((arrangedItems.map { $0.pos }.max() ?? 0) / capacity) + 1)
-                TabView(selection: $currentPage) {
-                    ForEach(0..<pageCount, id: \.self) { page in
-                        pageView(page: page, cols: cols, capacity: capacity)
-                            .tag(page)
+                let cellW = (availableW - CGFloat(cols - 1) * 16) / CGFloat(cols)
+                let metrics = LCGridMetrics(cols: cols, rows: rows, capacity: cols * rows, cellW: cellW, width: geo.size.width, height: geo.size.height)
+                let pageCount = max(1, ((arrangedItems.map { $0.pos }.max() ?? 0) / metrics.capacity) + 1)
+                ZStack {
+                    TabView(selection: $currentPage) {
+                        ForEach(0..<pageCount, id: \.self) { page in
+                            pageView(page: page, metrics: metrics)
+                                .tag(page)
+                        }
+                    }
+                    .tabViewStyle(.page(indexDisplayMode: .automatic))
+                    .indexViewStyle(.page(backgroundDisplayMode: .never))
+
+                    if let dragItemId = dragItemId,
+                       let item = arrangedItems.first(where: { $0.id == dragItemId }) {
+                        floatingView(item)
+                            .frame(width: metrics.cellW, height: 97)
+                            .scaleEffect(1.08)
+                            .shadow(color: .black.opacity(0.35), radius: 12, x: 0, y: 6)
+                            .position(x: dragLocation.x - dragOffset.width, y: dragLocation.y - dragOffset.height)
+                            .zIndex(20)
                     }
                 }
-                .tabViewStyle(.page(indexDisplayMode: .automatic))
-                .indexViewStyle(.page(backgroundDisplayMode: .never))
+                .coordinateSpace(name: "homeRoot")
             }
 
             if editing {
@@ -486,35 +483,191 @@ struct LCHomeView: View, LCAppModelDelegate {
         }
     }
 
-    // MARK: pages and slots
-    private func pageView(page: Int, cols: Int, capacity: Int) -> some View {
-        let byPos = Dictionary(uniqueKeysWithValues: arrangedItems.map { ($0.pos, $0) })
-        let start = page * capacity
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: cols), spacing: 24) {
-            ForEach(start..<(start + capacity), id: \.self) { slot in
-                if let item = byPos[slot] {
-                    desktopCell(item, capacity: capacity)
-                } else {
-                    emptySlot(slot)
+    // MARK: geometry helpers
+    private func slotCenter(_ slot: Int, _ metrics: LCGridMetrics) -> CGPoint {
+        let local = slot % metrics.capacity
+        let col = local % metrics.cols
+        let row = local / metrics.cols
+        return CGPoint(
+            x: 22 + CGFloat(col) * (metrics.cellW + 16) + metrics.cellW / 2,
+            y: 30 + CGFloat(row) * 121 + 48.5
+        )
+    }
+
+    private func slotAt(center: CGPoint, page: Int, metrics: LCGridMetrics) -> Int {
+        let localX = center.x - 22
+        let localY = center.y - 30
+        let col = min(max(Int(localX / (metrics.cellW + 16)), 0), metrics.cols - 1)
+        let row = min(max(Int(localY / 121), 0), metrics.rows - 1)
+        return page * metrics.capacity + row * metrics.cols + col
+    }
+
+    private func pageCount(metrics: LCGridMetrics) -> Int {
+        return max(1, ((arrangedItems.map { $0.pos }.max() ?? 0) / metrics.capacity) + 1)
+    }
+
+    private func displayCenter(for item: LCDesktopItem, metrics: LCGridMetrics) -> CGPoint {
+        // while dragging, the icon under the finger is visually displaced into the dragged icon's origin slot
+        if let dragItemId = dragItemId, item.id != dragItemId,
+           let hover = dragHoverSlot, hover != dragOriginSlot,
+           item.pos == hover {
+            return slotCenter(dragOriginSlot, metrics)
+        }
+        return slotCenter(item.pos, metrics)
+    }
+
+    // MARK: pages and cells
+    private func pageView(page: Int, metrics: LCGridMetrics) -> some View {
+        let pageItems = arrangedItems.filter { $0.pos / metrics.capacity == page }
+        let occupiedSlots = Set(pageItems.map { $0.pos })
+        return ZStack(alignment: .topLeading) {
+            ForEach(0..<metrics.capacity, id: \.self) { local in
+                let slot = page * metrics.capacity + local
+                if !occupiedSlots.contains(slot) || pageItems.first(where: { $0.pos == slot })?.id == dragItemId {
+                    placeholderView(slot: slot, metrics: metrics)
+                }
+            }
+            ForEach(pageItems) { item in
+                if item.id != dragItemId {
+                    cellView(item, metrics: metrics)
                 }
             }
         }
-        .padding(.horizontal, 22)
-        .padding(.top, 30)
-        .padding(.bottom, 36)
+        .frame(width: metrics.width, height: metrics.height)
     }
 
-    private func emptySlot(_ slot: Int) -> some View {
+    private func placeholderView(slot: Int, metrics: LCGridMetrics) -> some View {
         RoundedRectangle(cornerRadius: 16, style: .continuous)
             .fill(Color.white.opacity(editing ? 0.07 : 0))
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .stroke(Color.white.opacity(editing ? 0.25 : 0), lineWidth: 1)
             )
-            .frame(height: 97)
-            .onDrop(of: [.text], delegate: LCDesktopSlotDropDelegate(slot: slot, items: $arrangedItems, draggingId: $draggingId, onDropFinished: {
-                savePositions()
-            }))
+            .frame(width: metrics.cellW, height: 97)
+            .position(slotCenter(slot, metrics))
+    }
+
+    private func cellView(_ item: LCDesktopItem, metrics: LCGridMetrics) -> some View {
+        let center = displayCenter(for: item, metrics: metrics)
+        return cellContent(item, capacity: metrics.capacity)
+            .frame(width: metrics.cellW, height: 97)
+            .rotationEffect(.degrees(editing ? (jiggleOn ? -1.4 : 1.4) : 0))
+            .animation(editing ? .easeInOut(duration: 0.14).repeatForever(autoreverses: true) : .default, value: jiggleOn)
+            .position(center)
+            .animation(.spring(response: 0.28, dampingFraction: 0.85), value: center)
+            .apply { view in
+                if editing {
+                    view.gesture(dragGesture(for: item, metrics: metrics))
+                } else {
+                    view
+                }
+            }
+    }
+
+    @ViewBuilder
+    private func floatingView(_ item: LCDesktopItem) -> some View {
+        switch item.kind {
+        case .app:
+            if let app = item.app {
+                appCellContent(app)
+            }
+        case .install:
+            systemCellContent(
+                title: "lc.home.install".loc,
+                colors: [Color(red: 0.10, green: 0.45, blue: 0.96), Color(red: 0.16, green: 0.72, blue: 0.96)],
+                systemImage: "plus"
+            )
+        case .tweaks:
+            systemCellContent(
+                title: "lc.tabView.tweaks".loc,
+                colors: [Color(red: 0.60, green: 0.34, blue: 0.96), Color(red: 0.92, green: 0.40, blue: 0.64)],
+                systemImage: "puzzlepiece.extension.fill"
+            )
+        case .settings:
+            systemCellContent(
+                title: "lc.tabView.settings".loc,
+                colors: [Color(red: 0.56, green: 0.57, blue: 0.61), Color(red: 0.34, green: 0.35, blue: 0.39)],
+                systemImage: "gearshape.fill"
+            )
+        }
+    }
+
+    // MARK: custom drag (edit mode)
+    private func dragGesture(for item: LCDesktopItem, metrics: LCGridMetrics) -> some Gesture {
+        DragGesture(minimumDistance: 2, coordinateSpace: .named("homeRoot"))
+            .onChanged { value in
+                if dragItemId == nil {
+                    dragItemId = item.id
+                    dragOriginSlot = item.pos
+                    dragHoverSlot = item.pos
+                    let center = slotCenter(item.pos, metrics)
+                    dragOffset = CGSize(width: value.location.x - center.x, height: value.location.y - center.y)
+                }
+                guard dragItemId == item.id else {
+                    return
+                }
+                dragLocation = value.location
+                let iconCenter = CGPoint(x: value.location.x - dragOffset.width, y: value.location.y - dragOffset.height)
+                dragHoverSlot = slotAt(center: iconCenter, page: currentPage, metrics: metrics)
+
+                // holding the icon against the left/right edge flips the page
+                let dir: Int
+                if value.location.x < 46 {
+                    dir = -1
+                } else if value.location.x > metrics.width - 46 {
+                    dir = 1
+                } else {
+                    dir = 0
+                }
+                let targetPage = currentPage + dir
+                if dir != 0 && targetPage >= 0 && targetPage < pageCount(metrics: metrics) {
+                    if edgeDwellDir == dir, let since = edgeDwellSince {
+                        if Date().timeIntervalSince(since) > 0.55 {
+                            currentPage = targetPage
+                            edgeDwellSince = Date()
+                            dragHoverSlot = slotAt(center: iconCenter, page: currentPage, metrics: metrics)
+                        }
+                    } else {
+                        edgeDwellDir = dir
+                        edgeDwellSince = Date()
+                    }
+                } else {
+                    edgeDwellDir = 0
+                    edgeDwellSince = nil
+                }
+            }
+            .onEnded { _ in
+                guard dragItemId == item.id else {
+                    return
+                }
+                let target = dragHoverSlot ?? dragOriginSlot
+                commitDrag(targetSlot: target)
+                let center = slotCenter(target, metrics)
+                withAnimation(.easeOut(duration: 0.16)) {
+                    dragLocation = CGPoint(x: center.x + dragOffset.width, y: center.y + dragOffset.height)
+                }
+                edgeDwellDir = 0
+                edgeDwellSince = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.17) {
+                    dragItemId = nil
+                    dragHoverSlot = nil
+                }
+            }
+    }
+
+    private func commitDrag(targetSlot: Int) {
+        guard let dragItemId = dragItemId,
+              let dragIdx = arrangedItems.firstIndex(where: { $0.id == dragItemId }) else {
+            return
+        }
+        if targetSlot != dragOriginSlot {
+            if let targetIdx = arrangedItems.firstIndex(where: { $0.pos == targetSlot }) {
+                arrangedItems[targetIdx].pos = dragOriginSlot
+            }
+            arrangedItems[dragIdx].pos = targetSlot
+            arrangedItems.sort { $0.pos < $1.pos }
+        }
+        savePositions()
     }
 
     // MARK: arrangement storage
@@ -594,20 +747,7 @@ struct LCHomeView: View, LCAppModelDelegate {
         }
     }
 
-    // MARK: cells
-    private func desktopCell(_ item: LCDesktopItem, capacity: Int) -> some View {
-        cellContent(item, capacity: capacity)
-            .rotationEffect(.degrees(editing ? (jiggleOn ? -1.4 : 1.4) : 0))
-            .animation(editing ? .easeInOut(duration: 0.14).repeatForever(autoreverses: true) : .default, value: jiggleOn)
-            .onDrag {
-                draggingId = item.id
-                return NSItemProvider(object: item.id as NSString)
-            }
-            .onDrop(of: [.text], delegate: LCDesktopSlotDropDelegate(slot: item.pos, items: $arrangedItems, draggingId: $draggingId, onDropFinished: {
-                savePositions()
-            }))
-    }
-
+    // MARK: cell content
     @ViewBuilder
     private func cellContent(_ item: LCDesktopItem, capacity: Int) -> some View {
         switch item.kind {
@@ -615,16 +755,14 @@ struct LCHomeView: View, LCAppModelDelegate {
             if let app = item.app {
                 appCellContent(app)
                     .contentShape(Rectangle())
-                    .onTapGesture {
-                        if !editing {
-                            Task { await launch(app) }
-                        }
-                    }
                     .apply { view in
                         if editing {
                             view
                         } else {
-                            view.contextMenu {
+                            view.onTapGesture {
+                                Task { await launch(app) }
+                            }
+                            .contextMenu {
                                 Button {
                                     editing = true
                                 } label: {
@@ -637,9 +775,9 @@ struct LCHomeView: View, LCAppModelDelegate {
                                     Label("lc.appBanner.run".loc, systemImage: "play.fill")
                                 }
                                 Button {
-                                    Task { await launch(app, multitask: !app.shouldLaunchInMultitaskMode) }
+                                    Task { await launch(app, multitask: true) }
                                 } label: {
-                                    Label(app.shouldLaunchInMultitaskMode ? "lc.appBanner.run".loc : "lc.appBanner.multitask".loc, systemImage: app.shouldLaunchInMultitaskMode ? "play.fill" : "macwindow.badge.plus")
+                                    Label("lc.appBanner.multitask".loc, systemImage: "macwindow.badge.plus")
                                 }
                                 if app.uiContainers.count > 1 {
                                     Menu("Containers") {
@@ -687,16 +825,14 @@ struct LCHomeView: View, LCAppModelDelegate {
                 systemImage: "plus"
             )
             .contentShape(Rectangle())
-            .onTapGesture {
-                if !editing {
-                    sharedModel.selectedTab = .apps
-                }
-            }
             .apply { view in
                 if editing {
                     view
                 } else {
-                    view.contextMenu {
+                    view.onTapGesture {
+                        sharedModel.selectedTab = .apps
+                    }
+                    .contextMenu {
                         Button {
                             editing = true
                         } label: {
@@ -713,16 +849,14 @@ struct LCHomeView: View, LCAppModelDelegate {
                 systemImage: "puzzlepiece.extension.fill"
             )
             .contentShape(Rectangle())
-            .onTapGesture {
-                if !editing {
-                    sharedModel.selectedTab = .tweaks
-                }
-            }
             .apply { view in
                 if editing {
                     view
                 } else {
-                    view.contextMenu {
+                    view.onTapGesture {
+                        sharedModel.selectedTab = .tweaks
+                    }
+                    .contextMenu {
                         Button {
                             editing = true
                         } label: {
@@ -739,16 +873,14 @@ struct LCHomeView: View, LCAppModelDelegate {
                 systemImage: "gearshape.fill"
             )
             .contentShape(Rectangle())
-            .onTapGesture {
-                if !editing {
-                    sharedModel.selectedTab = .settings
-                }
-            }
             .apply { view in
                 if editing {
                     view
                 } else {
-                    view.contextMenu {
+                    view.onTapGesture {
+                        sharedModel.selectedTab = .settings
+                    }
+                    .contextMenu {
                         Button {
                             editing = true
                         } label: {
