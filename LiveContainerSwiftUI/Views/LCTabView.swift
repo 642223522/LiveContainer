@@ -422,6 +422,11 @@ struct LCHomeView: View, LCAppModelDelegate {
         .onChange(of: editing) { newValue in
             jiggleOn = newValue
             if !newValue {
+                // safety: never leave a stuck drag behind when leaving edit mode
+                dragItemId = nil
+                dragHoverSlot = nil
+                edgeDwellDir = 0
+                edgeDwellSince = nil
                 savePositions()
             }
         }
@@ -528,9 +533,8 @@ struct LCHomeView: View, LCAppModelDelegate {
                 }
             }
             ForEach(pageItems) { item in
-                if item.id != dragItemId {
-                    cellView(item, metrics: metrics)
-                }
+                // the dragged cell stays mounted (invisible) so its drag gesture never dies mid-drag
+                cellView(item, metrics: metrics)
             }
         }
         .frame(width: metrics.width, height: metrics.height)
@@ -551,13 +555,14 @@ struct LCHomeView: View, LCAppModelDelegate {
         let center = displayCenter(for: item, metrics: metrics)
         return cellContent(item, capacity: metrics.capacity)
             .frame(width: metrics.cellW, height: 97)
+            .opacity(item.id == dragItemId ? 0 : 1)
             .rotationEffect(.degrees(editing ? (jiggleOn ? -1.4 : 1.4) : 0))
             .animation(editing ? .easeInOut(duration: 0.14).repeatForever(autoreverses: true) : .default, value: jiggleOn)
             .position(center)
             .animation(.spring(response: 0.28, dampingFraction: 0.85), value: center)
             .apply { view in
                 if editing {
-                    view.gesture(dragGesture(for: item, metrics: metrics))
+                    view.highPriorityGesture(dragGesture(for: item, metrics: metrics))
                 } else {
                     view
                 }
