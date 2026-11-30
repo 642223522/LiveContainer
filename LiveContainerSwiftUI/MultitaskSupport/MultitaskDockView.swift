@@ -1100,9 +1100,10 @@ struct AppIconView: View {
             }
         }
         .frame(width: iconSize, height: iconSize)
-        .clipShape(RoundedRectangle(cornerRadius: iconSize * 0.28, style: .continuous))
+        // duo mod: circular app icons, matching the round control buttons above them
+        .clipShape(Circle())
         .overlay(
-            RoundedRectangle(cornerRadius: iconSize * 0.28, style: .continuous)
+            Circle()
                 .stroke(Color.white.opacity(0.15), lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.3), radius: 4, x: 0, y: 3)
