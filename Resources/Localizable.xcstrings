@@ -31461,6 +31461,40 @@
         }
       }
     },
+    "lc.home.moveToNextPage" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to Next Page"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移到下一页"
+          }
+        }
+      }
+    },
+    "lc.home.moveToPrevPage" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to Previous Page"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移到上一页"
+          }
+        }
+      }
+    },
     "lc.tabView.tweaks" : {
       "extractionState" : "manual",
       "localizations" : {

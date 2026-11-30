@@ -280,7 +280,7 @@ struct LCTabView: View {
     }
 }
 
-// MARK: - Duo launcher home (desktop-style, no tab bar)
+// MARK: - Duo launcher home (desktop-style, paged slot grid, no tab bar)
 private enum LCDesktopItemKind {
     case app
     case install
@@ -292,22 +292,29 @@ private struct LCDesktopItem: Identifiable {
     let id: String
     let kind: LCDesktopItemKind
     let app: LCAppModel?
+    var pos: Int = 0
 }
 
-private struct LCDesktopDropDelegate: DropDelegate {
-    let item: LCDesktopItem
+private struct LCDesktopSlotDropDelegate: DropDelegate {
+    let slot: Int
     @Binding var items: [LCDesktopItem]
     @Binding var draggingId: String?
     let onDropFinished: () -> Void
 
     func dropEntered(info: DropInfo) {
-        guard let draggingId = draggingId, draggingId != item.id,
-              let from = items.firstIndex(where: { $0.id == draggingId }),
-              let to = items.firstIndex(where: { $0.id == item.id }) else {
+        guard let draggingId = draggingId,
+              let fromIdx = items.firstIndex(where: { $0.id == draggingId }) else {
+            return
+        }
+        if items[fromIdx].pos == slot {
             return
         }
         withAnimation(.easeInOut(duration: 0.2)) {
-            items.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+            if let targetIdx = items.firstIndex(where: { $0.pos == slot }) {
+                items[targetIdx].pos = items[fromIdx].pos
+            }
+            items[fromIdx].pos = slot
+            items.sort { $0.pos < $1.pos }
         }
     }
 
@@ -341,13 +348,12 @@ struct LCHomeView: View, LCAppModelDelegate {
     @State private var selectedApp: LCAppModel?
     @State private var appSettingsShow = false
 
-    // desktop icon arrangement
-    @State private var desktopItems: [LCDesktopItem] = []
+    // desktop slot arrangement (fixed slots, gaps allowed, paged horizontally)
+    @State private var arrangedItems: [LCDesktopItem] = []
+    @State private var currentPage = 0
     @State private var editing = false
     @State private var jiggleOn = false
     @State private var draggingId: String?
-
-    private let columns = [GridItem(.adaptive(minimum: 80, maximum: 100), spacing: 16)]
 
     var body: some View {
         ZStack {
@@ -362,22 +368,21 @@ struct LCHomeView: View, LCAppModelDelegate {
             )
             .ignoresSafeArea()
 
-            ScrollView {
-                LazyVGrid(columns: columns, spacing: 24) {
-                    ForEach(desktopItems) { item in
-                        desktopCell(item)
+            GeometryReader { geo in
+                let availableW = geo.size.width - 44
+                let cols = max(1, Int((availableW + 16) / 96))
+                let availableH = geo.size.height - 66
+                let rows = max(1, Int((availableH + 24) / 121))
+                let capacity = cols * rows
+                let pageCount = max(1, ((arrangedItems.map { $0.pos }.max() ?? 0) / capacity) + 1)
+                TabView(selection: $currentPage) {
+                    ForEach(0..<pageCount, id: \.self) { page in
+                        pageView(page: page, cols: cols, capacity: capacity)
+                            .tag(page)
                     }
                 }
-                .padding(.horizontal, 22)
-                .padding(.top, 30)
-                .padding(.bottom, 36)
-            }
-            .apply { view in
-                if #available(iOS 16.0, *) {
-                    view.scrollDisabled(editing)
-                } else {
-                    view
-                }
+                .tabViewStyle(.page(indexDisplayMode: .automatic))
+                .indexViewStyle(.page(backgroundDisplayMode: .never))
             }
 
             if editing {
@@ -386,7 +391,7 @@ struct LCHomeView: View, LCAppModelDelegate {
                         Spacer()
                         Button {
                             editing = false
-                            saveDesktopOrder()
+                            savePositions()
                         } label: {
                             Text("lc.common.done".loc)
                                 .font(.system(size: 15, weight: .semibold))
@@ -410,17 +415,17 @@ struct LCHomeView: View, LCAppModelDelegate {
             for app in sharedModel.hiddenApps {
                 app.delegate = self
             }
-            refreshDesktopItems()
+            refreshArrangement()
         }
         .onChange(of: sharedModel.apps) { _ in
             if !editing {
-                refreshDesktopItems()
+                refreshArrangement()
             }
         }
         .onChange(of: editing) { newValue in
             jiggleOn = newValue
             if !newValue {
-                saveDesktopOrder()
+                savePositions()
             }
         }
         .alert("lc.common.error".loc, isPresented: $errorShow) {
@@ -481,63 +486,130 @@ struct LCHomeView: View, LCAppModelDelegate {
         }
     }
 
-    // MARK: desktop arrangement
+    // MARK: pages and slots
+    private func pageView(page: Int, cols: Int, capacity: Int) -> some View {
+        let byPos = Dictionary(uniqueKeysWithValues: arrangedItems.map { ($0.pos, $0) })
+        let start = page * capacity
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: cols), spacing: 24) {
+            ForEach(start..<(start + capacity), id: \.self) { slot in
+                if let item = byPos[slot] {
+                    desktopCell(item, capacity: capacity)
+                } else {
+                    emptySlot(slot)
+                }
+            }
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 30)
+        .padding(.bottom, 36)
+    }
+
+    private func emptySlot(_ slot: Int) -> some View {
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill(Color.white.opacity(editing ? 0.07 : 0))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Color.white.opacity(editing ? 0.25 : 0), lineWidth: 1)
+            )
+            .frame(height: 97)
+            .onDrop(of: [.text], delegate: LCDesktopSlotDropDelegate(slot: slot, items: $arrangedItems, draggingId: $draggingId, onDropFinished: {
+                savePositions()
+            }))
+    }
+
+    // MARK: arrangement storage
     private func appItemId(_ app: LCAppModel) -> String {
         return "app:" + (app.appInfo.relativeBundlePath ?? app.bundleIdentifier)
     }
 
-    private func refreshDesktopItems() {
-        var byId: [String: LCDesktopItem] = [:]
-        var appItems: [LCDesktopItem] = []
-        for app in sharedAppSortManager.sortedApps {
-            let item = LCDesktopItem(id: appItemId(app), kind: .app, app: app)
-            byId[item.id] = item
-            appItems.append(item)
-        }
-        var sysItems: [LCDesktopItem] = [LCDesktopItem(id: "sys.install", kind: .install, app: nil)]
-        if sharedModel.multiLCStatus != 2 {
-            sysItems.append(LCDesktopItem(id: "sys.tweaks", kind: .tweaks, app: nil))
-        }
-        sysItems.append(LCDesktopItem(id: "sys.settings", kind: .settings, app: nil))
-        for item in sysItems {
-            byId[item.id] = item
-        }
-
-        let saved = LCUtils.appGroupUserDefault.stringArray(forKey: "LCDesktopOrder") ?? []
-        var result: [LCDesktopItem] = []
-        var used = Set<String>()
-        for id in saved {
-            if let item = byId[id], !used.contains(id) {
-                result.append(item)
-                used.insert(id)
+    private func loadPositions() -> [String: Int] {
+        if let dict = LCUtils.appGroupUserDefault.dictionary(forKey: "LCDesktopPositions") {
+            var out: [String: Int] = [:]
+            for (key, value) in dict {
+                if let number = value as? NSNumber {
+                    out[key] = number.intValue
+                }
             }
+            return out
         }
-        for item in appItems + sysItems where !used.contains(item.id) {
+        // migrate the v5 ordered list: position = index
+        let order = LCUtils.appGroupUserDefault.stringArray(forKey: "LCDesktopOrder") ?? []
+        var out: [String: Int] = [:]
+        for (index, id) in order.enumerated() {
+            out[id] = index
+        }
+        return out
+    }
+
+    private func refreshArrangement() {
+        var all: [LCDesktopItem] = []
+        for app in sharedAppSortManager.sortedApps {
+            all.append(LCDesktopItem(id: appItemId(app), kind: .app, app: app))
+        }
+        all.append(LCDesktopItem(id: "sys.install", kind: .install, app: nil))
+        if sharedModel.multiLCStatus != 2 {
+            all.append(LCDesktopItem(id: "sys.tweaks", kind: .tweaks, app: nil))
+        }
+        all.append(LCDesktopItem(id: "sys.settings", kind: .settings, app: nil))
+
+        let positions = loadPositions()
+        var seen = Set<Int>()
+        var nextFree = (positions.values.max() ?? -1) + 1
+        var result: [LCDesktopItem] = []
+        for var item in all {
+            if let stored = positions[item.id], !seen.contains(stored) {
+                item.pos = stored
+            } else {
+                while seen.contains(nextFree) {
+                    nextFree += 1
+                }
+                item.pos = nextFree
+            }
+            seen.insert(item.pos)
             result.append(item)
-            used.insert(item.id)
         }
-        desktopItems = result
+        arrangedItems = result.sorted { $0.pos < $1.pos }
     }
 
-    private func saveDesktopOrder() {
-        LCUtils.appGroupUserDefault.set(desktopItems.map { $0.id }, forKey: "LCDesktopOrder")
+    private func savePositions() {
+        var dict: [String: Int] = [:]
+        for item in arrangedItems {
+            dict[item.id] = item.pos
+        }
+        LCUtils.appGroupUserDefault.set(dict, forKey: "LCDesktopPositions")
     }
 
-    private func desktopCell(_ item: LCDesktopItem) -> some View {
-        cellContent(item)
+    private func moveItem(_ item: LCDesktopItem, toPage page: Int, capacity: Int) {
+        let start = page * capacity
+        let occupied = Set(arrangedItems.map { $0.pos })
+        var target = start
+        while occupied.contains(target) {
+            target += 1
+        }
+        if let idx = arrangedItems.firstIndex(where: { $0.id == item.id }) {
+            arrangedItems[idx].pos = target
+            arrangedItems.sort { $0.pos < $1.pos }
+            savePositions()
+            currentPage = target / capacity
+        }
+    }
+
+    // MARK: cells
+    private func desktopCell(_ item: LCDesktopItem, capacity: Int) -> some View {
+        cellContent(item, capacity: capacity)
             .rotationEffect(.degrees(editing ? (jiggleOn ? -1.4 : 1.4) : 0))
             .animation(editing ? .easeInOut(duration: 0.14).repeatForever(autoreverses: true) : .default, value: jiggleOn)
             .onDrag {
                 draggingId = item.id
                 return NSItemProvider(object: item.id as NSString)
             }
-            .onDrop(of: [.text], delegate: LCDesktopDropDelegate(item: item, items: $desktopItems, draggingId: $draggingId, onDropFinished: {
-                saveDesktopOrder()
+            .onDrop(of: [.text], delegate: LCDesktopSlotDropDelegate(slot: item.pos, items: $arrangedItems, draggingId: $draggingId, onDropFinished: {
+                savePositions()
             }))
     }
 
     @ViewBuilder
-    private func cellContent(_ item: LCDesktopItem) -> some View {
+    private func cellContent(_ item: LCDesktopItem, capacity: Int) -> some View {
         switch item.kind {
         case .app:
             if let app = item.app {
@@ -558,6 +630,7 @@ struct LCHomeView: View, LCAppModelDelegate {
                                 } label: {
                                     Label("lc.common.move".loc, systemImage: "hand.draw")
                                 }
+                                pageMoveMenuItems(item, capacity: capacity)
                                 Button {
                                     Task { await launch(app) }
                                 } label: {
@@ -629,6 +702,7 @@ struct LCHomeView: View, LCAppModelDelegate {
                         } label: {
                             Label("lc.common.move".loc, systemImage: "hand.draw")
                         }
+                        pageMoveMenuItems(item, capacity: capacity)
                     }
                 }
             }
@@ -654,6 +728,7 @@ struct LCHomeView: View, LCAppModelDelegate {
                         } label: {
                             Label("lc.common.move".loc, systemImage: "hand.draw")
                         }
+                        pageMoveMenuItems(item, capacity: capacity)
                     }
                 }
             }
@@ -679,9 +754,27 @@ struct LCHomeView: View, LCAppModelDelegate {
                         } label: {
                             Label("lc.common.move".loc, systemImage: "hand.draw")
                         }
+                        pageMoveMenuItems(item, capacity: capacity)
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func pageMoveMenuItems(_ item: LCDesktopItem, capacity: Int) -> some View {
+        let itemPage = item.pos / capacity
+        if itemPage > 0 {
+            Button {
+                moveItem(item, toPage: itemPage - 1, capacity: capacity)
+            } label: {
+                Label("lc.home.moveToPrevPage".loc, systemImage: "arrow.backward")
+            }
+        }
+        Button {
+            moveItem(item, toPage: itemPage + 1, capacity: capacity)
+        } label: {
+            Label("lc.home.moveToNextPage".loc, systemImage: "arrow.forward")
         }
     }
 
