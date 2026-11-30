@@ -132,7 +132,7 @@ class AppInfoProvider {
     
     @Published var apps: [DockAppModel] = []
     @Published var isVisible: Bool = false
-    @Published @objc var isCollapsed: Bool = false
+    @Published @objc var isCollapsed: Bool = true
     @Published var isDockHidden: Bool = false
     @Published var settingsChanged: Bool = false
 
@@ -141,12 +141,14 @@ class AppInfoProvider {
 
     public struct Constants {
         // MARK: - Layout & Sizing
-        static let defaultDockWidth: CGFloat = 90.0
+        static let defaultDockWidth: CGFloat = 50.0
+        static let collapsedDockWidth: CGFloat = 34.0
+        static let collapsedTabHeight: CGFloat = 76.0
         static let minAdaptiveDockWidth: CGFloat = 50.0
         static let minAdaptiveIconSize: CGFloat = 10.0
         static let maxIconSize: CGFloat = 100.0
         static let minCollapsedHeight: CGFloat = 60.0
-        static let minCollapsedButtonSize: CGFloat = 44.0
+        static let minCollapsedButtonSize: CGFloat = 30.0
         static let maxCollapsedButtonSize: CGFloat = 80.0
         static let initialDockShowHeight: CGFloat = 120.0
 
@@ -154,7 +156,7 @@ class AppInfoProvider {
         static let adaptiveWidthVerticalMargin: CGFloat = 20.0
         static let dockVerticalMargin: CGFloat = 30.0
         static let dockContentSpacing: CGFloat = 8.0
-        static let dockVerticalPadding: CGFloat = 30.0
+        static let dockVerticalPadding: CGFloat = 18.0
         // Extra padding is derived from dockVerticalPadding to match the SwiftUI layout exactly
         
         // MARK: - Ratios & Factors
@@ -259,14 +261,18 @@ class AppInfoProvider {
     }
 
     private func collapsedDockHeight(for width: CGFloat) -> CGFloat {
-        let buttonSize = calculateButtonSize(for: width)
-        return Constants.dockVerticalPadding + buttonSize
+        return Constants.collapsedTabHeight
     }
     
 
     // Calculate adaptive icon size
     public var adaptiveIconSize: CGFloat {
         return calculateIconSize(for: dockWidth)
+    }
+
+    // Calculate adaptive control-button size
+    public var adaptiveButtonSize: CGFloat {
+        return calculateButtonSize(for: dockWidth)
     }
 
     public var keyWindow: UIWindow? {
@@ -339,8 +345,8 @@ class AppInfoProvider {
         guard let hostingController = hostingController else { return }
 
         let screenBounds = keyWindow!.bounds
-        let currentDockWidth = self.dockWidth
-        
+        let currentDockWidth = self.isCollapsed ? Constants.collapsedDockWidth : self.dockWidth
+
         let dockHeight = calculateTargetDockHeight(forWidth: currentDockWidth)
 
         let currentFrame = hostingController.view.frame
@@ -854,14 +860,14 @@ public struct MultitaskDockSwiftView: View {
             .padding(dynamicPadding)
             .modifier { content in
                 if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled {
-                    content.glassEffect(.regular, in: .rect(cornerRadius: 15))
+                    content.glassEffect(.regular, in: .rect(cornerRadius: 22))
                 } else {
                     content.background(
-                        RoundedRectangle(cornerRadius: 15)
-                            .fill(Color.black.opacity(dockManager.isDockHidden ? 0.3 : 0.7))
+                        RoundedRectangle(cornerRadius: 22)
+                            .fill(Color.black.opacity(dockManager.isCollapsed ? 0.35 : (dockManager.isDockHidden ? 0.3 : 0.55)))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 15)
-                                    .stroke(Color.white.opacity(dockManager.isDockHidden ? 0.1 : 0.3), lineWidth: 1)
+                                RoundedRectangle(cornerRadius: 22)
+                                    .stroke(Color.white.opacity(dockManager.isDockHidden ? 0.1 : 0.15), lineWidth: 1)
                             )
                     )
                 }
@@ -890,7 +896,7 @@ public struct MultitaskDockSwiftView: View {
                 
                 if dockManager.isPositionChangeGesture(for: hcFrame, translation: value.translation) {
                     let screenBounds = dockManager.keyWindow!.bounds
-                    let targetX = dockManager.calculateTargetX(isDockHidden: false, isOnRightSide: currentPhysicalFrame.midX > screenBounds.width / 2, dockWidth: dockManager.dockWidth, screenWidth: screenBounds.width)
+                    let targetX = dockManager.calculateTargetX(isDockHidden: false, isOnRightSide: currentPhysicalFrame.midX > screenBounds.width / 2, dockWidth: currentPhysicalFrame.width, screenWidth: screenBounds.width)
                     
                     let safeAreaInsets = dockManager.safeAreaInsets
                     let dockVerticalMargin = MultitaskDockManager.Constants.dockVerticalMargin
@@ -979,43 +985,29 @@ public struct MultitaskDockSwiftView: View {
 struct CollapsedDockView: View {
     let isHidden: Bool
     @EnvironmentObject var dockManager: MultitaskDockManager
-    
+
+    // The tab hugs whichever screen edge the dock currently sits on; its
+    // chevron points toward the screen center, i.e. the way it expands.
+    private var isOnRightSide: Bool {
+        guard let frame = dockManager.hostingController?.view.frame,
+              let window = dockManager.keyWindow else { return true }
+        return frame.isEmpty || frame.midX > window.bounds.width / 2
+    }
+
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 8)
-                .fill(
-                    LinearGradient(
-                        gradient: Gradient(colors: [
-                            Color.blue.opacity(isHidden ? 0.4 : 0.8),
-                            Color.blue.opacity(isHidden ? 0.3 : 0.6)
-                        ]),
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .frame(width: dockManager.adaptiveIconSize, height: dockManager.adaptiveIconSize)
-            
-            Group {
-                if isHidden {
-                    Image(systemName: "eye.slash")
-                        .foregroundColor(.white.opacity(0.8))
-                        .font(.system(size: dockManager.adaptiveIconSize * 0.35, weight: .bold))
-                } else {
-                    Image(systemName: "chevron.up")
-                        .foregroundColor(.white)
-                        .font(.system(size: dockManager.adaptiveIconSize * 0.4, weight: .bold))
-                }
+        Group {
+            if isHidden {
+                Image(systemName: "eye.slash")
+            } else {
+                Image(systemName: isOnRightSide ? "chevron.left" : "chevron.right")
             }
-            .shadow(color: .black.opacity(0.3), radius: 1, x: 0, y: 1)
         }
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.white.opacity(isHidden ? 0.2 : 0.3), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.3), radius: 3, x: 0, y: 2)
-        .scaleEffect(isHidden ? 0.9 : 1.0)
+        .foregroundColor(.white.opacity(0.9))
+        .font(.system(size: 14, weight: .bold))
+        .shadow(color: .black.opacity(0.3), radius: 1, x: 0, y: 1)
+        .frame(width: 26, height: 56)
+        .contentShape(Rectangle())
         .animation(.easeInOut(duration: 0.2), value: isHidden)
-        .animation(.spring(response: MultitaskDockManager.Constants.longAnimationDuration, dampingFraction: MultitaskDockManager.Constants.standardSpringDamping), value: dockManager.adaptiveIconSize)
     }
 }
 
@@ -1023,22 +1015,18 @@ struct CollapsedDockView: View {
 @available(iOS 16.0, *)
 struct CollapseButtonView: View {
     @EnvironmentObject var dockManager: MultitaskDockManager
-    
+
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 8)  
-                .fill(Color.gray.opacity(0.8))
-                .frame(width: dockManager.adaptiveIconSize, height: dockManager.adaptiveIconSize)
-            
+            Circle()
+                .fill(Color.white.opacity(0.14))
+                .frame(width: dockManager.adaptiveButtonSize, height: dockManager.adaptiveButtonSize)
+
             Image(systemName: "chevron.down")
                 .foregroundColor(.white)
-                .font(.system(size: dockManager.adaptiveIconSize * 0.4, weight: .semibold))
+                .font(.system(size: dockManager.adaptiveButtonSize * 0.38, weight: .semibold))
         }
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)  
-                .stroke(Color.white.opacity(0.2), lineWidth: 1)
-        )
-        .animation(.spring(response: MultitaskDockManager.Constants.longAnimationDuration, dampingFraction: MultitaskDockManager.Constants.standardSpringDamping), value: dockManager.adaptiveIconSize)
+        .animation(.spring(response: MultitaskDockManager.Constants.longAnimationDuration, dampingFraction: MultitaskDockManager.Constants.standardSpringDamping), value: dockManager.adaptiveButtonSize)
     }
 }
 
@@ -1046,21 +1034,17 @@ struct CollapseButtonView: View {
 @available(iOS 16.0, *)
 struct MinimizeAllButtonView: View {
     @EnvironmentObject var dockManager: MultitaskDockManager
-    
+
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color.gray.opacity(0.8))
-                .frame(width: dockManager.adaptiveIconSize, height: dockManager.adaptiveIconSize)
-            
+            Circle()
+                .fill(Color.white.opacity(0.14))
+                .frame(width: dockManager.adaptiveButtonSize, height: dockManager.adaptiveButtonSize)
+
             Image(systemName: "rectangle.stack.badge.minus")
                 .foregroundColor(.white)
-                .font(.system(size: dockManager.adaptiveIconSize * 0.4, weight: .semibold))
+                .font(.system(size: dockManager.adaptiveButtonSize * 0.38, weight: .semibold))
         }
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.white.opacity(0.2), lineWidth: 1)
-        )
     }
 }
 
@@ -1116,6 +1100,11 @@ struct AppIconView: View {
             }
         }
         .frame(width: iconSize, height: iconSize)
+        .clipShape(RoundedRectangle(cornerRadius: iconSize * 0.28, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: iconSize * 0.28, style: .continuous)
+                .stroke(Color.white.opacity(0.15), lineWidth: 1)
+        )
         .shadow(color: .black.opacity(0.3), radius: 4, x: 0, y: 3)
         .scaleEffect(isPressed ? 1.15 : 1.0)
         .animation(.easeInOut(duration: 0.1), value: isPressed)
