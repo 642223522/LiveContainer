@@ -7,6 +7,7 @@
 
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct LCTabView: View {
     @State var errorShow = false
@@ -280,6 +281,47 @@ struct LCTabView: View {
 }
 
 // MARK: - Duo launcher home (desktop-style, no tab bar)
+private enum LCDesktopItemKind {
+    case app
+    case install
+    case tweaks
+    case settings
+}
+
+private struct LCDesktopItem: Identifiable {
+    let id: String
+    let kind: LCDesktopItemKind
+    let app: LCAppModel?
+}
+
+private struct LCDesktopDropDelegate: DropDelegate {
+    let item: LCDesktopItem
+    @Binding var items: [LCDesktopItem]
+    @Binding var draggingId: String?
+    let onDropFinished: () -> Void
+
+    func dropEntered(info: DropInfo) {
+        guard let draggingId = draggingId, draggingId != item.id,
+              let from = items.firstIndex(where: { $0.id == draggingId }),
+              let to = items.firstIndex(where: { $0.id == item.id }) else {
+            return
+        }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            items.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        return DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggingId = nil
+        onDropFinished()
+        return true
+    }
+}
+
 struct LCHomeView: View, LCAppModelDelegate {
     @EnvironmentObject var sharedModel: SharedModel
     @EnvironmentObject var sharedAppSortManager: LCAppSortManager
@@ -299,6 +341,12 @@ struct LCHomeView: View, LCAppModelDelegate {
     @State private var selectedApp: LCAppModel?
     @State private var appSettingsShow = false
 
+    // desktop icon arrangement
+    @State private var desktopItems: [LCDesktopItem] = []
+    @State private var editing = false
+    @State private var jiggleOn = false
+    @State private var draggingId: String?
+
     private let columns = [GridItem(.adaptive(minimum: 80, maximum: 100), spacing: 16)]
 
     var body: some View {
@@ -316,39 +364,43 @@ struct LCHomeView: View, LCAppModelDelegate {
 
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 24) {
-                    ForEach(sharedAppSortManager.sortedApps, id: \.self) { app in
-                        homeAppCell(app)
-                    }
-
-                    systemCell(
-                        title: "lc.home.install".loc,
-                        colors: [Color(red: 0.10, green: 0.45, blue: 0.96), Color(red: 0.16, green: 0.72, blue: 0.96)],
-                        systemImage: "plus"
-                    ) {
-                        sharedModel.selectedTab = .apps
-                    }
-
-                    if sharedModel.multiLCStatus != 2 {
-                        systemCell(
-                            title: "lc.tabView.tweaks".loc,
-                            colors: [Color(red: 0.60, green: 0.34, blue: 0.96), Color(red: 0.92, green: 0.40, blue: 0.64)],
-                            systemImage: "puzzlepiece.extension.fill"
-                        ) {
-                            sharedModel.selectedTab = .tweaks
-                        }
-                    }
-
-                    systemCell(
-                        title: "lc.tabView.settings".loc,
-                        colors: [Color(red: 0.56, green: 0.57, blue: 0.61), Color(red: 0.34, green: 0.35, blue: 0.39)],
-                        systemImage: "gearshape.fill"
-                    ) {
-                        sharedModel.selectedTab = .settings
+                    ForEach(desktopItems) { item in
+                        desktopCell(item)
                     }
                 }
                 .padding(.horizontal, 22)
                 .padding(.top, 30)
                 .padding(.bottom, 36)
+            }
+            .apply { view in
+                if #available(iOS 16.0, *) {
+                    view.scrollDisabled(editing)
+                } else {
+                    view
+                }
+            }
+
+            if editing {
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button {
+                            editing = false
+                            saveDesktopOrder()
+                        } label: {
+                            Text("lc.common.done".loc)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.primary)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 8)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .shadow(color: .black.opacity(0.25), radius: 6, x: 0, y: 2)
+                        }
+                        .padding(.trailing, 18)
+                        .padding(.top, 10)
+                    }
+                    Spacer()
+                }
             }
         }
         .onAppear {
@@ -357,6 +409,18 @@ struct LCHomeView: View, LCAppModelDelegate {
             }
             for app in sharedModel.hiddenApps {
                 app.delegate = self
+            }
+            refreshDesktopItems()
+        }
+        .onChange(of: sharedModel.apps) { _ in
+            if !editing {
+                refreshDesktopItems()
+            }
+        }
+        .onChange(of: editing) { newValue in
+            jiggleOn = newValue
+            if !newValue {
+                saveDesktopOrder()
             }
         }
         .alert("lc.common.error".loc, isPresented: $errorShow) {
@@ -417,7 +481,211 @@ struct LCHomeView: View, LCAppModelDelegate {
         }
     }
 
-    private func homeAppCell(_ app: LCAppModel) -> some View {
+    // MARK: desktop arrangement
+    private func appItemId(_ app: LCAppModel) -> String {
+        return "app:" + (app.appInfo.relativeBundlePath ?? app.bundleIdentifier)
+    }
+
+    private func refreshDesktopItems() {
+        var byId: [String: LCDesktopItem] = [:]
+        var appItems: [LCDesktopItem] = []
+        for app in sharedAppSortManager.sortedApps {
+            let item = LCDesktopItem(id: appItemId(app), kind: .app, app: app)
+            byId[item.id] = item
+            appItems.append(item)
+        }
+        var sysItems: [LCDesktopItem] = [LCDesktopItem(id: "sys.install", kind: .install, app: nil)]
+        if sharedModel.multiLCStatus != 2 {
+            sysItems.append(LCDesktopItem(id: "sys.tweaks", kind: .tweaks, app: nil))
+        }
+        sysItems.append(LCDesktopItem(id: "sys.settings", kind: .settings, app: nil))
+        for item in sysItems {
+            byId[item.id] = item
+        }
+
+        let saved = LCUtils.appGroupUserDefault.stringArray(forKey: "LCDesktopOrder") ?? []
+        var result: [LCDesktopItem] = []
+        var used = Set<String>()
+        for id in saved {
+            if let item = byId[id], !used.contains(id) {
+                result.append(item)
+                used.insert(id)
+            }
+        }
+        for item in appItems + sysItems where !used.contains(item.id) {
+            result.append(item)
+            used.insert(item.id)
+        }
+        desktopItems = result
+    }
+
+    private func saveDesktopOrder() {
+        LCUtils.appGroupUserDefault.set(desktopItems.map { $0.id }, forKey: "LCDesktopOrder")
+    }
+
+    private func desktopCell(_ item: LCDesktopItem) -> some View {
+        cellContent(item)
+            .rotationEffect(.degrees(editing ? (jiggleOn ? -1.4 : 1.4) : 0))
+            .animation(editing ? .easeInOut(duration: 0.14).repeatForever(autoreverses: true) : .default, value: jiggleOn)
+            .onDrag {
+                draggingId = item.id
+                return NSItemProvider(object: item.id as NSString)
+            }
+            .onDrop(of: [.text], delegate: LCDesktopDropDelegate(item: item, items: $desktopItems, draggingId: $draggingId, onDropFinished: {
+                saveDesktopOrder()
+            }))
+    }
+
+    @ViewBuilder
+    private func cellContent(_ item: LCDesktopItem) -> some View {
+        switch item.kind {
+        case .app:
+            if let app = item.app {
+                appCellContent(app)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if !editing {
+                            Task { await launch(app) }
+                        }
+                    }
+                    .apply { view in
+                        if editing {
+                            view
+                        } else {
+                            view.contextMenu {
+                                Button {
+                                    editing = true
+                                } label: {
+                                    Label("lc.common.move".loc, systemImage: "hand.draw")
+                                }
+                                Button {
+                                    Task { await launch(app) }
+                                } label: {
+                                    Label("lc.appBanner.run".loc, systemImage: "play.fill")
+                                }
+                                Button {
+                                    Task { await launch(app, multitask: !app.shouldLaunchInMultitaskMode) }
+                                } label: {
+                                    Label(app.shouldLaunchInMultitaskMode ? "lc.appBanner.run".loc : "lc.appBanner.multitask".loc, systemImage: app.shouldLaunchInMultitaskMode ? "play.fill" : "macwindow.badge.plus")
+                                }
+                                if app.uiContainers.count > 1 {
+                                    Menu("Containers") {
+                                        ForEach(app.uiContainers, id: \.folderName) { container in
+                                            Button {
+                                                app.uiSelectedContainer = container
+                                            } label: {
+                                                if container == app.uiSelectedContainer {
+                                                    Label(container.name, systemImage: "checkmark")
+                                                } else {
+                                                    Text(container.name)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if !app.uiIsShared, app.uiSelectedContainer != nil {
+                                    Button {
+                                        openDataFolder(app)
+                                    } label: {
+                                        Label("lc.appBanner.openDataFolder".loc, systemImage: "folder")
+                                    }
+                                }
+                                Button {
+                                    selectedApp = app
+                                    appSettingsShow = true
+                                } label: {
+                                    Label("lc.tabView.settings".loc, systemImage: "gear")
+                                }
+                                if !app.uiIsShared {
+                                    Button(role: .destructive) {
+                                        Task { await uninstall(app) }
+                                    } label: {
+                                        Label("lc.appBanner.uninstall".loc, systemImage: "trash")
+                                    }
+                                }
+                            }
+                        }
+                    }
+            }
+        case .install:
+            systemCellContent(
+                title: "lc.home.install".loc,
+                colors: [Color(red: 0.10, green: 0.45, blue: 0.96), Color(red: 0.16, green: 0.72, blue: 0.96)],
+                systemImage: "plus"
+            )
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if !editing {
+                    sharedModel.selectedTab = .apps
+                }
+            }
+            .apply { view in
+                if editing {
+                    view
+                } else {
+                    view.contextMenu {
+                        Button {
+                            editing = true
+                        } label: {
+                            Label("lc.common.move".loc, systemImage: "hand.draw")
+                        }
+                    }
+                }
+            }
+        case .tweaks:
+            systemCellContent(
+                title: "lc.tabView.tweaks".loc,
+                colors: [Color(red: 0.60, green: 0.34, blue: 0.96), Color(red: 0.92, green: 0.40, blue: 0.64)],
+                systemImage: "puzzlepiece.extension.fill"
+            )
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if !editing {
+                    sharedModel.selectedTab = .tweaks
+                }
+            }
+            .apply { view in
+                if editing {
+                    view
+                } else {
+                    view.contextMenu {
+                        Button {
+                            editing = true
+                        } label: {
+                            Label("lc.common.move".loc, systemImage: "hand.draw")
+                        }
+                    }
+                }
+            }
+        case .settings:
+            systemCellContent(
+                title: "lc.tabView.settings".loc,
+                colors: [Color(red: 0.56, green: 0.57, blue: 0.61), Color(red: 0.34, green: 0.35, blue: 0.39)],
+                systemImage: "gearshape.fill"
+            )
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if !editing {
+                    sharedModel.selectedTab = .settings
+                }
+            }
+            .apply { view in
+                if editing {
+                    view
+                } else {
+                    view.contextMenu {
+                        Button {
+                            editing = true
+                        } label: {
+                            Label("lc.common.move".loc, systemImage: "hand.draw")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func appCellContent(_ app: LCAppModel) -> some View {
         VStack(spacing: 5) {
             IconImageView(icon: app.appInfo.iconIsDarkIcon(darkModeIcon) ?? UIImage())
                 .frame(width: 62, height: 62)
@@ -430,60 +698,9 @@ struct LCHomeView: View, LCAppModelDelegate {
                 .frame(height: 30, alignment: .top)
         }
         .frame(maxWidth: .infinity)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            Task { await launch(app) }
-        }
-        .contextMenu {
-            Button {
-                Task { await launch(app) }
-            } label: {
-                Label("lc.appBanner.run".loc, systemImage: "play.fill")
-            }
-            Button {
-                Task { await launch(app, multitask: !app.shouldLaunchInMultitaskMode) }
-            } label: {
-                Label(app.shouldLaunchInMultitaskMode ? "lc.appBanner.run".loc : "lc.appBanner.multitask".loc, systemImage: app.shouldLaunchInMultitaskMode ? "play.fill" : "macwindow.badge.plus")
-            }
-            if app.uiContainers.count > 1 {
-                Menu("Containers") {
-                    ForEach(app.uiContainers, id: \.folderName) { container in
-                        Button {
-                            app.uiSelectedContainer = container
-                        } label: {
-                            if container == app.uiSelectedContainer {
-                                Label(container.name, systemImage: "checkmark")
-                            } else {
-                                Text(container.name)
-                            }
-                        }
-                    }
-                }
-            }
-            if !app.uiIsShared, app.uiSelectedContainer != nil {
-                Button {
-                    openDataFolder(app)
-                } label: {
-                    Label("lc.appBanner.openDataFolder".loc, systemImage: "folder")
-                }
-            }
-            Button {
-                selectedApp = app
-                appSettingsShow = true
-            } label: {
-                Label("lc.tabView.settings".loc, systemImage: "gear")
-            }
-            if !app.uiIsShared {
-                Button(role: .destructive) {
-                    Task { await uninstall(app) }
-                } label: {
-                    Label("lc.appBanner.uninstall".loc, systemImage: "trash")
-                }
-            }
-        }
     }
 
-    private func systemCell(title: String, colors: [Color], systemImage: String, action: @escaping () -> Void) -> some View {
+    private func systemCellContent(title: String, colors: [Color], systemImage: String) -> some View {
         VStack(spacing: 5) {
             ZStack {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -502,8 +719,6 @@ struct LCHomeView: View, LCAppModelDelegate {
                 .frame(height: 30, alignment: .top)
         }
         .frame(maxWidth: .infinity)
-        .contentShape(Rectangle())
-        .onTapGesture(perform: action)
     }
 
     private func launch(_ app: LCAppModel, multitask: Bool? = nil) async {
