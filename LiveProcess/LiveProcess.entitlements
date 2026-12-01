@@ -19,9 +19,6 @@
 	<true/>
 	<key>com.apple.developer.kernel.increased-memory-limit</key>
 	<true/>
-	<!-- duo mod: extended virtual addressing, matching GameCase's memory recipe -->
-	<key>com.apple.developer.kernel.extended-virtual-addressing</key>
-	<true/>
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)com.kdt.livecontainer.shared</string>
