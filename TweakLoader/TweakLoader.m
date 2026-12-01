@@ -87,7 +87,28 @@ static void TweakLoaderConstructor() {
         NSLog(@"Skip loading tweaks");
         return;
     }
-    
+
+    // duo v19: load the bundled QuickBar overlay dylib (taken from BBB's build at the
+    // user's request) from the main bundle's Frameworks, mirroring how BBB's own
+    // TweakLoader loads it. QuickBar is container UI, not a user tweak, so load it
+    // before the "nothing to load" early return below; it stays suppressed when
+    // tweak injection is disabled for the app (the check above) and by its own
+    // QuickBarDisable default.
+    {
+        NSString *lcBundlePath = NSUserDefaults.lcMainBundle.bundlePath;
+        if (NSUserDefaults.isLiveProcess) {
+            lcBundlePath = lcBundlePath.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
+        }
+        NSString *quickBarPath = [lcBundlePath stringByAppendingPathComponent:@"Frameworks/QuickBar.dylib"];
+        if ([NSFileManager.defaultManager fileExistsAtPath:quickBarPath]) {
+            if (dlopen(quickBarPath.fileSystemRepresentation, RTLD_LAZY | RTLD_GLOBAL)) {
+                NSLog(@"Loaded QuickBar");
+            } else {
+                NSLog(@"Error loading QuickBar: %s", dlerror());
+            }
+        }
+    }
+
     NSMutableArray *errors = [NSMutableArray new];
     
     NSArray<NSURL *> *globalTweaks = [NSFileManager.defaultManager contentsOfDirectoryAtURL:[NSURL fileURLWithPath:globalTweakFolder]

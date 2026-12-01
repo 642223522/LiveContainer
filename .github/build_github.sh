@@ -6,6 +6,11 @@ brew install ldid
 # move lc to working folder
 mv "$archive_path.xcarchive/Products/Applications" Payload
 
+# duo v19: bundle QuickBar.dylib (overlay taken from BBB's build at the user's
+# request); TweakLoader dlopens it from Frameworks at guest launch
+cp ./.github/sidelc/QuickBar.dylib ./Payload/LiveContainer.app/Frameworks/QuickBar.dylib
+ldid -S"" ./Payload/LiveContainer.app/Frameworks/QuickBar.dylib
+
 # temporarily move sidestore support framrwork to tmp before zip
 mkdir tmp
 mv Payload/LiveContainer.app/Frameworks/SideStoreSupport.framework ./tmp
