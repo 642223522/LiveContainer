@@ -777,3 +777,251 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
     }
 }
 @end
+
+// MARK: - Duo v18: floating "back to LiveContainer" button for main-process guests
+// In classic mode (and plain single launches) the guest app takes over the whole
+// process and there is no way back to the LiveContainer UI except killing the app.
+// This adds a small draggable, edge-docked, semi-transparent home button floating
+// above the guest app. Tapping it follows LiveContainer's own return path:
+// set "selected" to "ui" and relaunch without classic activation, exactly like
+// the guest-side app-switch flow above (e.g. LCOpenSideStoreURL) does.
+// It is only installed for guests running in the main process: multitask guests
+// live in LiveProcess and already have the multitask dock, and the builtin
+// SideStore does not need it.
+
+static NSString *const LCDuoBackHomeEdgeKey = @"LCDuoBackHomeEdge";
+static NSString *const LCDuoBackHomeYRatioKey = @"LCDuoBackHomeYRatio";
+static const CGFloat LCDuoBackHomeSize = 48.0;
+static const CGFloat LCDuoBackHomeMargin = 10.0;
+
+@interface LCDuoBackHomeWindow : UIWindow
+@property (nonatomic, weak) UIView *lcd_hitView;
+@end
+
+@implementation LCDuoBackHomeWindow
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hitView = self.lcd_hitView;
+    if (!hitView || hitView.hidden || hitView.alpha < 0.01) {
+        return NO;
+    }
+    CGRect rect = [hitView convertRect:hitView.bounds toView:self];
+    return CGRectContainsPoint(CGRectInset(rect, -8.0, -8.0), point);
+}
+@end
+
+@interface LCDuoBackHomeRootViewController : UIViewController
+@property (nonatomic, copy) void (^lcd_layoutBlock)(void);
+@end
+
+@implementation LCDuoBackHomeRootViewController
+- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    __weak typeof(self) weakSelf = self;
+    [coordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+        if (weakSelf.lcd_layoutBlock) {
+            weakSelf.lcd_layoutBlock();
+        }
+    }];
+}
+@end
+
+@interface LCDuoBackHomeController : NSObject
+@property (nonatomic, strong) LCDuoBackHomeWindow *window;
+@property (nonatomic, strong) UIView *buttonView;
+@property (nonatomic, assign) BOOL installed;
+@property (nonatomic, assign) BOOL onLeftEdge;
+@property (nonatomic, assign) CGFloat yRatio;
+@property (nonatomic, assign) CGPoint dragStartCenter;
+@property (nonatomic, assign) CGFloat dragDistance;
++ (instancetype)sharedController;
+- (void)tryInstall;
+- (void)layoutButton;
+- (void)returnToLiveContainer;
+@end
+
+@implementation LCDuoBackHomeController
+
++ (instancetype)sharedController {
+    static LCDuoBackHomeController *controller = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        controller = [[LCDuoBackHomeController alloc] init];
+    });
+    return controller;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults;
+        _onLeftEdge = [[defaults objectForKey:LCDuoBackHomeEdgeKey] boolValue];
+        NSNumber *yRatio = [defaults objectForKey:LCDuoBackHomeYRatioKey];
+        _yRatio = (yRatio && yRatio.doubleValue > 0.0 && yRatio.doubleValue < 1.0) ? yRatio.doubleValue : 0.5;
+    }
+    return self;
+}
+
+- (void)sceneDidActivate:(NSNotification *)notification {
+    [self tryInstall];
+}
+
+- (void)tryInstall {
+    if (self.installed) {
+        return;
+    }
+    UIWindowScene *targetScene = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) {
+            continue;
+        }
+        if (scene.activationState == UISceneActivationStateForegroundActive) {
+            targetScene = (UIWindowScene *)scene;
+            break;
+        }
+        if (!targetScene && scene.activationState == UISceneActivationStateForegroundInactive) {
+            targetScene = (UIWindowScene *)scene;
+        }
+    }
+    if (!targetScene) {
+        return;
+    }
+
+    UIView *buttonView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, LCDuoBackHomeSize, LCDuoBackHomeSize)];
+    buttonView.alpha = 0.9;
+    buttonView.layer.shadowColor = UIColor.blackColor.CGColor;
+    buttonView.layer.shadowOpacity = 0.25;
+    buttonView.layer.shadowRadius = 6.0;
+    buttonView.layer.shadowOffset = CGSizeMake(0, 2);
+    buttonView.isAccessibilityElement = YES;
+    buttonView.accessibilityLabel = @"LiveContainer";
+    buttonView.accessibilityTraits = UIAccessibilityTraitButton;
+
+    UIVisualEffectView *blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+    blurView.frame = buttonView.bounds;
+    blurView.layer.cornerRadius = LCDuoBackHomeSize / 2.0;
+    blurView.clipsToBounds = YES;
+    blurView.userInteractionEnabled = NO;
+    [buttonView addSubview:blurView];
+
+    UIImageView *iconView = [[UIImageView alloc] initWithFrame:buttonView.bounds];
+    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:20.0 weight:UIImageSymbolWeightSemibold];
+    iconView.image = [UIImage systemImageNamed:@"house.fill" withConfiguration:config];
+    iconView.tintColor = UIColor.whiteColor;
+    iconView.contentMode = UIViewContentModeCenter;
+    iconView.userInteractionEnabled = NO;
+    [buttonView addSubview:iconView];
+
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
+    [buttonView addGestureRecognizer:pan];
+    self.buttonView = buttonView;
+
+    LCDuoBackHomeRootViewController *rootViewController = [[LCDuoBackHomeRootViewController alloc] init];
+    rootViewController.view.backgroundColor = UIColor.clearColor;
+    __weak typeof(self) weakSelf = self;
+    rootViewController.lcd_layoutBlock = ^{
+        [weakSelf layoutButton];
+    };
+    [rootViewController.view addSubview:buttonView];
+
+    LCDuoBackHomeWindow *window = [[LCDuoBackHomeWindow alloc] initWithWindowScene:targetScene];
+    window.frame = targetScene.coordinateSpace.bounds;
+    window.windowLevel = UIWindowLevelAlert - 1.0;
+    window.backgroundColor = UIColor.clearColor;
+    window.rootViewController = rootViewController;
+    window.lcd_hitView = buttonView;
+    window.hidden = NO;
+    self.window = window;
+    self.installed = YES;
+    [self layoutButton];
+}
+
+- (void)layoutButton {
+    if (!self.installed || !self.window || !self.buttonView) {
+        return;
+    }
+    CGSize size = self.window.bounds.size;
+    if (size.width <= 0 || size.height <= 0) {
+        return;
+    }
+    CGFloat half = LCDuoBackHomeSize / 2.0;
+    CGFloat centerX = self.onLeftEdge ? (LCDuoBackHomeMargin + half) : (size.width - LCDuoBackHomeMargin - half);
+    CGFloat centerY = self.yRatio * size.height;
+    CGFloat minY = half + 44.0;
+    CGFloat maxY = size.height - half - 24.0;
+    if (maxY < minY) {
+        centerY = size.height / 2.0;
+    } else {
+        centerY = MIN(MAX(centerY, minY), maxY);
+    }
+    self.buttonView.center = CGPointMake(centerX, centerY);
+}
+
+- (void)handlePan:(UIPanGestureRecognizer *)recognizer {
+    if (!self.window || !self.buttonView) {
+        return;
+    }
+    switch (recognizer.state) {
+        case UIGestureRecognizerStateBegan: {
+            self.dragStartCenter = self.buttonView.center;
+            self.dragDistance = 0;
+            break;
+        }
+        case UIGestureRecognizerStateChanged: {
+            CGPoint translation = [recognizer translationInView:self.window];
+            self.dragDistance = hypot(translation.x, translation.y);
+            CGPoint center = CGPointMake(self.dragStartCenter.x + translation.x, self.dragStartCenter.y + translation.y);
+            CGSize size = self.window.bounds.size;
+            CGFloat half = LCDuoBackHomeSize / 2.0;
+            center.x = MIN(MAX(center.x, half), size.width - half);
+            center.y = MIN(MAX(center.y, half), size.height - half);
+            self.buttonView.center = center;
+            break;
+        }
+        case UIGestureRecognizerStateEnded:
+        case UIGestureRecognizerStateCancelled: {
+            if (self.dragDistance < 10.0) {
+                [self returnToLiveContainer];
+                return;
+            }
+            CGSize size = self.window.bounds.size;
+            self.onLeftEdge = self.buttonView.center.x < size.width / 2.0;
+            if (size.height > 0) {
+                self.yRatio = self.buttonView.center.y / size.height;
+            }
+            NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults;
+            [defaults setObject:@(self.onLeftEdge) forKey:LCDuoBackHomeEdgeKey];
+            [defaults setObject:@(self.yRatio) forKey:LCDuoBackHomeYRatioKey];
+            [defaults synchronize];
+            [UIView animateWithDuration:0.2 animations:^{
+                [self layoutButton];
+            }];
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+- (void)returnToLiveContainer {
+    [NSUserDefaults.lcUserDefaults setObject:@"ui" forKey:@"selected"];
+    [NSClassFromString(@"LCSharedUtils") launchToGuestAppWithClassicMode:0];
+}
+
+@end
+
+__attribute__((constructor))
+static void LCDuoBackHomeInit(void) {
+    if (!NSUserDefaults.lcGuestAppId) return;
+    if (NSUserDefaults.isLiveProcess) return;
+    if (NSUserDefaults.isSideStore) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        LCDuoBackHomeController *controller = [LCDuoBackHomeController sharedController];
+        [NSNotificationCenter.defaultCenter addObserver:controller selector:@selector(sceneDidActivate:) name:UISceneDidActivateNotification object:nil];
+        [controller tryInstall];
+        for (NSNumber *delay in @[@0.5, @1.5, @3.0, @6.0]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [controller tryInstall];
+            });
+        }
+    });
+}
