@@ -864,7 +864,7 @@ public struct MultitaskDockSwiftView: View {
                 } else {
                     content.background(
                         RoundedRectangle(cornerRadius: 22)
-                            .fill(Color.black.opacity(dockManager.isCollapsed ? 0.35 : (dockManager.isDockHidden ? 0.3 : 0.55)))
+                            .fill(Color.black.opacity(dockManager.isCollapsed ? 0.5 : (dockManager.isDockHidden ? 0.3 : 0.68)))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 22)
                                     .stroke(Color.white.opacity(dockManager.isDockHidden ? 0.1 : 0.15), lineWidth: 1)
@@ -1002,9 +1002,9 @@ struct CollapsedDockView: View {
                 Image(systemName: isOnRightSide ? "chevron.left" : "chevron.right")
             }
         }
-        .foregroundColor(.white.opacity(0.9))
+        .foregroundColor(.white)
         .font(.system(size: 14, weight: .bold))
-        .shadow(color: .black.opacity(0.3), radius: 1, x: 0, y: 1)
+        .shadow(color: .black.opacity(0.55), radius: 2, x: 0, y: 1)
         .frame(width: 26, height: 56)
         .contentShape(Rectangle())
         .animation(.easeInOut(duration: 0.2), value: isHidden)
@@ -1018,8 +1018,11 @@ struct CollapseButtonView: View {
 
     var body: some View {
         ZStack {
+            // duo mod: dark disc instead of faint white — the white-on-white
+            // version was nearly invisible over light content in daylight
             Circle()
-                .fill(Color.white.opacity(0.14))
+                .fill(Color.black.opacity(0.45))
+                .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 1))
                 .frame(width: dockManager.adaptiveButtonSize, height: dockManager.adaptiveButtonSize)
 
             Image(systemName: "chevron.down")
@@ -1037,8 +1040,10 @@ struct MinimizeAllButtonView: View {
 
     var body: some View {
         ZStack {
+            // duo mod: same dark-disc treatment as the collapse button
             Circle()
-                .fill(Color.white.opacity(0.14))
+                .fill(Color.black.opacity(0.45))
+                .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 1))
                 .frame(width: dockManager.adaptiveButtonSize, height: dockManager.adaptiveButtonSize)
 
             Image(systemName: "rectangle.stack.badge.minus")

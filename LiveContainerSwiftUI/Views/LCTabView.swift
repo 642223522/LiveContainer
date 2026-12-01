@@ -304,6 +304,13 @@ private struct LCGridMetrics {
     let height: CGFloat
 }
 
+// duo mod: identity for the item-driven app-settings sheet
+extension LCAppModel: Identifiable {
+    var id: String {
+        return appInfo.relativeBundlePath ?? bundleIdentifier
+    }
+}
+
 struct LCHomeView: View, LCAppModelDelegate {
     @EnvironmentObject var sharedModel: SharedModel
     @EnvironmentObject var sharedAppSortManager: LCAppSortManager
@@ -321,7 +328,6 @@ struct LCHomeView: View, LCAppModelDelegate {
     @State private var pendingUninstall: LCAppModel?
 
     @State private var selectedApp: LCAppModel?
-    @State private var appSettingsShow = false
 
     // desktop slot arrangement (fixed slots, gaps allowed, paged horizontally)
     @State private var arrangedItems: [LCDesktopItem] = []
@@ -335,8 +341,11 @@ struct LCHomeView: View, LCAppModelDelegate {
     @State private var dragOffset: CGSize = .zero
     @State private var dragOriginSlot = 0
     @State private var dragHoverSlot: Int?
-    @State private var edgeDwellDir = 0
-    @State private var edgeDwellSince: Date?
+    @State private var dragOffsetCaptured = false
+    // edge page-flip runs on a timer: DragGesture stops reporting while the
+    // finger is held still, so dwell-in-onChanged could never accumulate
+    @State private var edgeFlipTask: Task<Void, Never>?
+    @State private var edgeFlipDir = 0
 
     var body: some View {
         ZStack {
@@ -425,8 +434,10 @@ struct LCHomeView: View, LCAppModelDelegate {
                 // safety: never leave a stuck drag behind when leaving edit mode
                 dragItemId = nil
                 dragHoverSlot = nil
-                edgeDwellDir = 0
-                edgeDwellSince = nil
+                dragOffsetCaptured = false
+                edgeFlipTask?.cancel()
+                edgeFlipTask = nil
+                edgeFlipDir = 0
                 savePositions()
             }
         }
@@ -478,13 +489,14 @@ struct LCHomeView: View, LCAppModelDelegate {
         .onChange(of: jitAlert.show) { newValue in
             sharedModel.isJITModalOpen = newValue
         }
-        .sheet(isPresented: $appSettingsShow) {
-            if let selectedApp {
-                NavigationView {
-                    LCAppSettingsView(model: selectedApp)
-                }
-                .navigationViewStyle(StackNavigationViewStyle())
+        // duo mod fix: item-driven sheet — the old isPresented + if-let pair
+        // could present before selectedApp landed, giving a blank sheet on
+        // first open after launch (only a background cycle repaired it)
+        .sheet(item: $selectedApp) { app in
+            NavigationView {
+                LCAppSettingsView(model: app)
             }
+            .navigationViewStyle(StackNavigationViewStyle())
         }
     }
 
@@ -560,13 +572,10 @@ struct LCHomeView: View, LCAppModelDelegate {
             .animation(editing ? .easeInOut(duration: 0.14).repeatForever(autoreverses: true) : .default, value: jiggleOn)
             .position(center)
             .animation(.spring(response: 0.28, dampingFraction: 0.85), value: center)
-            .apply { view in
-                if editing {
-                    view.highPriorityGesture(dragGesture(for: item, metrics: metrics))
-                } else {
-                    view
-                }
-            }
+            // one gesture for both modes: a short hold picks the icon up and
+            // drags (entering edit mode on pickup, like a real iPhone); a
+            // longer stationary hold lets the context menu through instead
+            .highPriorityGesture(dragGesture(for: item, metrics: metrics))
     }
 
     @ViewBuilder
@@ -597,67 +606,104 @@ struct LCHomeView: View, LCAppModelDelegate {
         }
     }
 
-    // MARK: custom drag (edit mode)
+    // MARK: custom drag — real-iPhone style, both modes
+    // A short hold (0.22s) picks the icon up; moving then drags it and flips
+    // the desktop into edit mode. Holding still for longer never completes
+    // the sequence's drag stage, so the context menu gets the press instead.
     private func dragGesture(for item: LCDesktopItem, metrics: LCGridMetrics) -> some Gesture {
-        DragGesture(minimumDistance: 2, coordinateSpace: .named("homeRoot"))
+        LongPressGesture(minimumDuration: 0.22)
+            .sequenced(before: DragGesture(minimumDistance: 2, coordinateSpace: .named("homeRoot")))
             .onChanged { value in
-                if dragItemId == nil {
-                    dragItemId = item.id
-                    dragOriginSlot = item.pos
-                    dragHoverSlot = item.pos
-                    let center = slotCenter(item.pos, metrics)
-                    dragOffset = CGSize(width: value.location.x - center.x, height: value.location.y - center.y)
-                }
-                guard dragItemId == item.id else {
-                    return
-                }
-                dragLocation = value.location
-                let iconCenter = CGPoint(x: value.location.x - dragOffset.width, y: value.location.y - dragOffset.height)
-                dragHoverSlot = slotAt(center: iconCenter, page: currentPage, metrics: metrics)
-
-                // holding the icon against the left/right edge flips the page
-                let dir: Int
-                if value.location.x < 46 {
-                    dir = -1
-                } else if value.location.x > metrics.width - 46 {
-                    dir = 1
-                } else {
-                    dir = 0
-                }
-                let targetPage = currentPage + dir
-                if dir != 0 && targetPage >= 0 && targetPage < pageCount(metrics: metrics) {
-                    if edgeDwellDir == dir, let since = edgeDwellSince {
-                        if Date().timeIntervalSince(since) > 0.55 {
-                            currentPage = targetPage
-                            edgeDwellSince = Date()
-                            dragHoverSlot = slotAt(center: iconCenter, page: currentPage, metrics: metrics)
+                switch value {
+                case .first:
+                    if dragItemId == nil {
+                        dragItemId = item.id
+                        dragOriginSlot = item.pos
+                        dragHoverSlot = item.pos
+                        dragOffset = .zero
+                        dragOffsetCaptured = false
+                        dragLocation = slotCenter(item.pos, metrics)
+                        if !editing {
+                            editing = true
                         }
-                    } else {
-                        edgeDwellDir = dir
-                        edgeDwellSince = Date()
                     }
-                } else {
-                    edgeDwellDir = 0
-                    edgeDwellSince = nil
+                case .second(_, let drag):
+                    guard dragItemId == item.id, let drag = drag else {
+                        return
+                    }
+                    updateDrag(value: drag, metrics: metrics)
                 }
             }
             .onEnded { _ in
                 guard dragItemId == item.id else {
                     return
                 }
-                let target = dragHoverSlot ?? dragOriginSlot
-                commitDrag(targetSlot: target)
-                let center = slotCenter(target, metrics)
-                withAnimation(.easeOut(duration: 0.16)) {
-                    dragLocation = CGPoint(x: center.x + dragOffset.width, y: center.y + dragOffset.height)
-                }
-                edgeDwellDir = 0
-                edgeDwellSince = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.17) {
-                    dragItemId = nil
-                    dragHoverSlot = nil
-                }
+                finishDrag(metrics: metrics)
             }
+    }
+
+    private func updateDrag(value: DragGesture.Value, metrics: LCGridMetrics) {
+        if !dragOffsetCaptured {
+            // preserve where on the icon the finger actually grabbed it
+            let center = slotCenter(dragOriginSlot, metrics)
+            dragOffset = CGSize(width: value.startLocation.x - center.x, height: value.startLocation.y - center.y)
+            dragOffsetCaptured = true
+        }
+        dragLocation = value.location
+        let iconCenter = CGPoint(x: value.location.x - dragOffset.width, y: value.location.y - dragOffset.height)
+        dragHoverSlot = slotAt(center: iconCenter, page: currentPage, metrics: metrics)
+        updateEdgeFlip(value: value, iconCenter: iconCenter, metrics: metrics)
+    }
+
+    private func updateEdgeFlip(value: DragGesture.Value, iconCenter: CGPoint, metrics: LCGridMetrics) {
+        let dir: Int
+        if value.location.x < 46 {
+            dir = -1
+        } else if value.location.x > metrics.width - 46 {
+            dir = 1
+        } else {
+            dir = 0
+        }
+        let targetPage = currentPage + dir
+        guard dir != 0 && targetPage >= 0 && targetPage < pageCount(metrics: metrics) else {
+            edgeFlipTask?.cancel()
+            edgeFlipTask = nil
+            edgeFlipDir = 0
+            return
+        }
+        if edgeFlipDir == dir && edgeFlipTask != nil {
+            return // already counting down toward this edge
+        }
+        edgeFlipTask?.cancel()
+        edgeFlipDir = dir
+        edgeFlipTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled else {
+                return
+            }
+            withAnimation(.easeInOut(duration: 0.28)) {
+                currentPage = targetPage
+            }
+            dragHoverSlot = slotAt(center: iconCenter, page: currentPage, metrics: metrics)
+            edgeFlipTask = nil
+        }
+    }
+
+    private func finishDrag(metrics: LCGridMetrics) {
+        edgeFlipTask?.cancel()
+        edgeFlipTask = nil
+        edgeFlipDir = 0
+        let target = dragHoverSlot ?? dragOriginSlot
+        commitDrag(targetSlot: target)
+        let center = slotCenter(target, metrics)
+        withAnimation(.easeOut(duration: 0.16)) {
+            dragLocation = CGPoint(x: center.x + dragOffset.width, y: center.y + dragOffset.height)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.17) {
+            dragItemId = nil
+            dragHoverSlot = nil
+            dragOffsetCaptured = false
+        }
     }
 
     private func commitDrag(targetSlot: Int) {
@@ -808,7 +854,6 @@ struct LCHomeView: View, LCAppModelDelegate {
                                 }
                                 Button {
                                     selectedApp = app
-                                    appSettingsShow = true
                                 } label: {
                                     Label("lc.tabView.settings".loc, systemImage: "gear")
                                 }
@@ -1015,7 +1060,7 @@ struct LCHomeView: View, LCAppModelDelegate {
 
     // MARK: LCAppModelDelegate
     func closeNavigationView() {
-        appSettingsShow = false
+        selectedApp = nil
     }
 
     func changeAppVisibility(app: LCAppModel) {
