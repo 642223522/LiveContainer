@@ -341,15 +341,6 @@ struct LCHomeView: View, LCAppModelDelegate {
     @State private var dragOffset: CGSize = .zero
     @State private var dragOriginSlot = 0
     @State private var dragHoverSlot: Int?
-    @State private var dragOffsetCaptured = false
-    // a recognized hold only ARMS the drag; the icon is picked up on the
-    // first real movement, so plain taps keep working (v12 picked up at
-    // hold time and broke tapping)
-    @State private var armedDragId: String?
-    // item whose options card is shown (2s stationary hold, custom timing)
-    @State private var menuItem: LCDesktopItem?
-    // edge page-flip runs on a timer: DragGesture stops reporting while the
-    // finger is held still, so dwell-in-onChanged could never accumulate
     @State private var edgeFlipTask: Task<Void, Never>?
     @State private var edgeFlipDir = 0
 
@@ -392,11 +383,6 @@ struct LCHomeView: View, LCAppModelDelegate {
                             .shadow(color: .black.opacity(0.35), radius: 12, x: 0, y: 6)
                             .position(x: dragLocation.x - dragOffset.width, y: dragLocation.y - dragOffset.height)
                             .zIndex(20)
-                    }
-
-                    if let menuItem = menuItem {
-                        menuOverlay(menuItem, capacity: metrics.capacity)
-                            .zIndex(30)
                     }
                 }
                 .coordinateSpace(name: "homeRoot")
@@ -444,9 +430,7 @@ struct LCHomeView: View, LCAppModelDelegate {
             if !newValue {
                 // safety: never leave a stuck drag behind when leaving edit mode
                 dragItemId = nil
-                armedDragId = nil
                 dragHoverSlot = nil
-                dragOffsetCaptured = false
                 edgeFlipTask?.cancel()
                 edgeFlipTask = nil
                 edgeFlipDir = 0
@@ -501,8 +485,8 @@ struct LCHomeView: View, LCAppModelDelegate {
         .onChange(of: jitAlert.show) { newValue in
             sharedModel.isJITModalOpen = newValue
         }
-        // duo mod fix: item-driven sheet — the old isPresented + if-let pair
-        // could present before selectedApp landed, giving a blank sheet on
+        // duo mod: item-driven sheet - the isPresented+if-let form could
+        // present before selectedApp landed, giving a blank sheet on
         // first open after launch (only a background cycle repaired it)
         .sheet(item: $selectedApp) { app in
             NavigationView {
@@ -584,109 +568,13 @@ struct LCHomeView: View, LCAppModelDelegate {
             .animation(editing ? .easeInOut(duration: 0.14).repeatForever(autoreverses: true) : .default, value: jiggleOn)
             .position(center)
             .animation(.spring(response: 0.28, dampingFraction: 0.85), value: center)
-            // one drag gesture for both modes: a 1s hold arms it and moving
-            // picks the icon up (entering edit mode on pickup); a separate
-            // simultaneous 2s stationary hold opens the options card
-            .highPriorityGesture(dragGesture(for: item, metrics: metrics))
-            .simultaneousGesture(menuPressGesture(for: item))
-    }
-
-    // 2s stationary hold → options card. Simultaneous so it never fights
-    // the tap or the 1s drag arm; movement past 10pt fails it, and an
-    // active drag (dragItemId set) blocks it.
-    private func menuPressGesture(for item: LCDesktopItem) -> some Gesture {
-        LongPressGesture(minimumDuration: 2.0)
-            .onChanged { pressing in
-                if pressing && !editing && dragItemId == nil {
-                    armedDragId = nil
-                    menuItem = item
+            .apply { view in
+                if editing {
+                    view.highPriorityGesture(dragGesture(for: item, metrics: metrics))
+                } else {
+                    view
                 }
             }
-    }
-
-    // MARK: options card (2s hold) — replaces the system context menu,
-    // whose fixed ~0.5s timing would fire before the 1s drag arm and
-    // make dragging unreachable. Same actions the context menu had.
-    private func menuOverlay(_ item: LCDesktopItem, capacity: Int) -> some View {
-        ZStack {
-            Color.black.opacity(0.35)
-                .ignoresSafeArea()
-                .onTapGesture { menuItem = nil }
-            VStack(spacing: 0) {
-                if case .app = item.kind, let app = item.app {
-                    menuRow(icon: "play.fill", title: "lc.appBanner.run".loc) {
-                        menuItem = nil
-                        Task { await launch(app) }
-                    }
-                    menuRow(icon: "macwindow.badge.plus", title: "lc.appBanner.multitask".loc) {
-                        menuItem = nil
-                        Task { await launch(app, multitask: true) }
-                    }
-                    if app.uiContainers.count > 1 {
-                        Divider()
-                        ForEach(app.uiContainers, id: \.folderName) { container in
-                            menuRow(icon: container == app.uiSelectedContainer ? "checkmark" : "folder", title: container.name) {
-                                app.uiSelectedContainer = container
-                                menuItem = nil
-                            }
-                        }
-                    }
-                    if !app.uiIsShared, app.uiSelectedContainer != nil {
-                        menuRow(icon: "folder", title: "lc.appBanner.openDataFolder".loc) {
-                            menuItem = nil
-                            openDataFolder(app)
-                        }
-                    }
-                    menuRow(icon: "gear", title: "lc.tabView.settings".loc) {
-                        menuItem = nil
-                        selectedApp = app
-                    }
-                    Divider()
-                }
-                menuRow(icon: "hand.draw", title: "lc.common.move".loc) {
-                    menuItem = nil
-                    editing = true
-                }
-                let itemPage = capacity > 0 ? item.pos / capacity : 0
-                if itemPage > 0 {
-                    menuRow(icon: "arrow.backward", title: "lc.home.moveToPrevPage".loc) {
-                        menuItem = nil
-                        moveItem(item, toPage: itemPage - 1, capacity: capacity)
-                    }
-                }
-                menuRow(icon: "arrow.forward", title: "lc.home.moveToNextPage".loc) {
-                    menuItem = nil
-                    moveItem(item, toPage: itemPage + 1, capacity: capacity)
-                }
-                if case .app = item.kind, let app = item.app, !app.uiIsShared {
-                    Divider()
-                    menuRow(icon: "trash", title: "lc.appBanner.uninstall".loc, destructive: true) {
-                        menuItem = nil
-                        Task { await uninstall(app) }
-                    }
-                }
-            }
-            .frame(width: 300)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .shadow(color: .black.opacity(0.4), radius: 24, x: 0, y: 10)
-        }
-    }
-
-    private func menuRow(icon: String, title: String, destructive: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .frame(width: 22)
-                Text(title)
-                Spacer()
-            }
-            .font(.system(size: 16))
-            .foregroundColor(destructive ? .red : .primary)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 13)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -717,69 +605,49 @@ struct LCHomeView: View, LCAppModelDelegate {
         }
     }
 
-    // MARK: custom drag — real-iPhone style, both modes
-    // Three tiers, the user's spec: a tap opens the app; a 1s hold ARMS
-    // the drag (nothing visible changes) and the icon is picked up only
-    // when the finger actually moves, flipping into edit mode; a 2s
-    // stationary hold opens the options card (menuPressGesture below).
+    // MARK: custom drag (edit mode)
     private func dragGesture(for item: LCDesktopItem, metrics: LCGridMetrics) -> some Gesture {
-        LongPressGesture(minimumDuration: 1.0)
-            .sequenced(before: DragGesture(minimumDistance: 2, coordinateSpace: .named("homeRoot")))
+        DragGesture(minimumDistance: 2, coordinateSpace: .named("homeRoot"))
             .onChanged { value in
-                switch value {
-                case .first:
-                    if dragItemId == nil {
-                        armedDragId = item.id
-                        dragOriginSlot = item.pos
-                        dragHoverSlot = item.pos
-                        dragOffsetCaptured = false
-                    }
-                case .second(_, let drag):
-                    guard let drag = drag else {
-                        return
-                    }
-                    if dragItemId == nil {
-                        guard armedDragId == item.id else {
-                            return
-                        }
-                        // first real movement: pick the icon up now
-                        dragItemId = item.id
-                        armedDragId = nil
-                        dragOffset = .zero
-                        dragLocation = slotCenter(item.pos, metrics)
-                        if !editing {
-                            editing = true
-                        }
-                    }
-                    guard dragItemId == item.id else {
-                        return
-                    }
-                    updateDrag(value: drag, metrics: metrics)
+                if dragItemId == nil {
+                    dragItemId = item.id
+                    dragOriginSlot = item.pos
+                    dragHoverSlot = item.pos
+                    let center = slotCenter(item.pos, metrics)
+                    dragOffset = CGSize(width: value.location.x - center.x, height: value.location.y - center.y)
                 }
+                guard dragItemId == item.id else {
+                    return
+                }
+                dragLocation = value.location
+                let iconCenter = CGPoint(x: value.location.x - dragOffset.width, y: value.location.y - dragOffset.height)
+                dragHoverSlot = slotAt(center: iconCenter, page: currentPage, metrics: metrics)
+
+                updateEdgeFlip(value: value, iconCenter: iconCenter, metrics: metrics)
             }
             .onEnded { _ in
-                if dragItemId == item.id {
-                    finishDrag(metrics: metrics)
+                guard dragItemId == item.id else {
+                    return
                 }
-                if armedDragId == item.id {
-                    armedDragId = nil
+                let target = dragHoverSlot ?? dragOriginSlot
+                commitDrag(targetSlot: target)
+                let center = slotCenter(target, metrics)
+                withAnimation(.easeOut(duration: 0.16)) {
+                    dragLocation = CGPoint(x: center.x + dragOffset.width, y: center.y + dragOffset.height)
+                }
+                edgeFlipTask?.cancel()
+                edgeFlipTask = nil
+                edgeFlipDir = 0
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.17) {
+                    dragItemId = nil
+                    dragHoverSlot = nil
                 }
             }
     }
 
-    private func updateDrag(value: DragGesture.Value, metrics: LCGridMetrics) {
-        if !dragOffsetCaptured {
-            // preserve where on the icon the finger actually grabbed it
-            let center = slotCenter(dragOriginSlot, metrics)
-            dragOffset = CGSize(width: value.startLocation.x - center.x, height: value.startLocation.y - center.y)
-            dragOffsetCaptured = true
-        }
-        dragLocation = value.location
-        let iconCenter = CGPoint(x: value.location.x - dragOffset.width, y: value.location.y - dragOffset.height)
-        dragHoverSlot = slotAt(center: iconCenter, page: currentPage, metrics: metrics)
-        updateEdgeFlip(value: value, iconCenter: iconCenter, metrics: metrics)
-    }
-
+    // duo mod: edge page-flip on a timer - the old dwell logic accumulated
+    // time inside DragGesture.onChanged, which stops firing while the
+    // finger holds still, so holding at the edge never flipped the page
     private func updateEdgeFlip(value: DragGesture.Value, iconCenter: CGPoint, metrics: LCGridMetrics) {
         let dir: Int
         if value.location.x < 46 {
@@ -811,23 +679,6 @@ struct LCHomeView: View, LCAppModelDelegate {
             }
             dragHoverSlot = slotAt(center: iconCenter, page: currentPage, metrics: metrics)
             edgeFlipTask = nil
-        }
-    }
-
-    private func finishDrag(metrics: LCGridMetrics) {
-        edgeFlipTask?.cancel()
-        edgeFlipTask = nil
-        edgeFlipDir = 0
-        let target = dragHoverSlot ?? dragOriginSlot
-        commitDrag(targetSlot: target)
-        let center = slotCenter(target, metrics)
-        withAnimation(.easeOut(duration: 0.16)) {
-            dragLocation = CGPoint(x: center.x + dragOffset.width, y: center.y + dragOffset.height)
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.17) {
-            dragItemId = nil
-            dragHoverSlot = nil
-            dragOffsetCaptured = false
         }
     }
 
@@ -938,7 +789,58 @@ struct LCHomeView: View, LCAppModelDelegate {
                             view.onTapGesture {
                                 Task { await launch(app) }
                             }
-                            
+                            .contextMenu {
+                                Button {
+                                    editing = true
+                                } label: {
+                                    Label("lc.common.move".loc, systemImage: "hand.draw")
+                                }
+                                pageMoveMenuItems(item, capacity: capacity)
+                                Button {
+                                    Task { await launch(app) }
+                                } label: {
+                                    Label("lc.appBanner.run".loc, systemImage: "play.fill")
+                                }
+                                Button {
+                                    Task { await launch(app, multitask: true) }
+                                } label: {
+                                    Label("lc.appBanner.multitask".loc, systemImage: "macwindow.badge.plus")
+                                }
+                                if app.uiContainers.count > 1 {
+                                    Menu("Containers") {
+                                        ForEach(app.uiContainers, id: \.folderName) { container in
+                                            Button {
+                                                app.uiSelectedContainer = container
+                                            } label: {
+                                                if container == app.uiSelectedContainer {
+                                                    Label(container.name, systemImage: "checkmark")
+                                                } else {
+                                                    Text(container.name)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if !app.uiIsShared, app.uiSelectedContainer != nil {
+                                    Button {
+                                        openDataFolder(app)
+                                    } label: {
+                                        Label("lc.appBanner.openDataFolder".loc, systemImage: "folder")
+                                    }
+                                }
+                                Button {
+                                    selectedApp = app
+                                } label: {
+                                    Label("lc.tabView.settings".loc, systemImage: "gear")
+                                }
+                                if !app.uiIsShared {
+                                    Button(role: .destructive) {
+                                        Task { await uninstall(app) }
+                                    } label: {
+                                        Label("lc.appBanner.uninstall".loc, systemImage: "trash")
+                                    }
+                                }
+                            }
                         }
                     }
             }
@@ -956,7 +858,14 @@ struct LCHomeView: View, LCAppModelDelegate {
                     view.onTapGesture {
                         sharedModel.selectedTab = .apps
                     }
-                    
+                    .contextMenu {
+                        Button {
+                            editing = true
+                        } label: {
+                            Label("lc.common.move".loc, systemImage: "hand.draw")
+                        }
+                        pageMoveMenuItems(item, capacity: capacity)
+                    }
                 }
             }
         case .tweaks:
@@ -973,7 +882,14 @@ struct LCHomeView: View, LCAppModelDelegate {
                     view.onTapGesture {
                         sharedModel.selectedTab = .tweaks
                     }
-                    
+                    .contextMenu {
+                        Button {
+                            editing = true
+                        } label: {
+                            Label("lc.common.move".loc, systemImage: "hand.draw")
+                        }
+                        pageMoveMenuItems(item, capacity: capacity)
+                    }
                 }
             }
         case .settings:
@@ -990,7 +906,14 @@ struct LCHomeView: View, LCAppModelDelegate {
                     view.onTapGesture {
                         sharedModel.selectedTab = .settings
                     }
-                    
+                    .contextMenu {
+                        Button {
+                            editing = true
+                        } label: {
+                            Label("lc.common.move".loc, systemImage: "hand.draw")
+                        }
+                        pageMoveMenuItems(item, capacity: capacity)
+                    }
                 }
             }
         }
