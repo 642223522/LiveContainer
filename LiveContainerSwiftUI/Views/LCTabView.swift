@@ -286,6 +286,8 @@ private enum LCDesktopItemKind {
     case install
     case tweaks
     case settings
+    // duo v17: placeholder cell shown while a desktop install runs
+    case installing
 }
 
 private struct LCDesktopItem: Identifiable {
@@ -314,7 +316,20 @@ extension LCAppModel: Identifiable {
 struct LCHomeView: View, LCAppModelDelegate {
     @EnvironmentObject var sharedModel: SharedModel
     @EnvironmentObject var sharedAppSortManager: LCAppSortManager
+    @EnvironmentObject var downloadHelper: DownloadHelper
     @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) private var darkModeIcon = false
+
+    // duo v17: desktop install state (names mirror LCAppListView's installer)
+    @State private var showInstallChoice = false
+    @State private var choosingIPA = false
+    @StateObject private var installUrlInput = InputHelper()
+    @StateObject private var installReplaceAlert = AlertHelper<AppReplaceOption>()
+    @State private var installOptions: [AppReplaceOption] = []
+    @State private var installprogressVisible = false
+    @State private var installProgressPercentage: Float = 0.0
+    @State private var installObserver: NSKeyValueObservation?
+    // share of the progress ring the download phase may fill (0 for local files)
+    @State private var installProgressBase: Float = 0
 
     @State private var errorShow = false
     @State private var errorInfo = ""
@@ -364,7 +379,7 @@ struct LCHomeView: View, LCAppModelDelegate {
                 let rows = max(1, Int((availableH + 24) / 121))
                 let cellW = (availableW - CGFloat(cols - 1) * 16) / CGFloat(cols)
                 let metrics = LCGridMetrics(cols: cols, rows: rows, capacity: cols * rows, cellW: cellW, width: geo.size.width, height: geo.size.height)
-                let pageCount = max(1, ((arrangedItems.map { $0.pos }.max() ?? 0) / metrics.capacity) + 1)
+                let pageCount = max(1, ((displayItems.map { $0.pos }.max() ?? 0) / metrics.capacity) + 1)
                 ZStack {
                     TabView(selection: $currentPage) {
                         ForEach(0..<pageCount, id: \.self) { page in
@@ -445,6 +460,51 @@ struct LCHomeView: View, LCAppModelDelegate {
         } message: {
             Text(errorInfo)
         }
+        // duo v17: desktop install flow (choice sheet -> file picker / URL input -> install)
+        .confirmationDialog("lc.home.install".loc, isPresented: $showInstallChoice, titleVisibility: .visible) {
+            Button("lc.appList.installFromIpa".loc) {
+                choosingIPA = true
+            }
+            Button("lc.appList.installFromUrl".loc) {
+                installProgressBase = 0.6
+                Task { await startInstallFromUrl() }
+            }
+            Button("lc.common.cancel".loc, role: .cancel) {}
+        }
+        .betterFileImporter(isPresented: $choosingIPA, types: [.ipa, .tipa], multiple: false, callback: { fileUrls in
+            installProgressBase = 0
+            Task { await startInstallApp(fileUrls[0]) }
+        }, onDismiss: {
+            choosingIPA = false
+        })
+        .textFieldAlert(
+            isPresented: $installUrlInput.show,
+            title: "lc.appList.installUrlInputTip".loc,
+            text: $installUrlInput.initVal,
+            placeholder: "https://",
+            action: { newText in
+                installUrlInput.close(result: newText)
+            },
+            actionCancel: { _ in
+                installUrlInput.close(result: nil)
+            }
+        )
+        .alert("lc.appList.installation".loc, isPresented: $installReplaceAlert.show) {
+            ForEach(installOptions, id: \.self) { installOption in
+                Button(role: installOption.isReplace ? .destructive : nil, action: {
+                    installReplaceAlert.close(result: installOption)
+                }, label: {
+                    Text(installOption.isReplace ? installOption.nameOfFolderToInstall : "lc.appList.installAsNew".loc)
+                })
+            }
+            Button(role: .cancel, action: {
+                installReplaceAlert.close(result: nil)
+            }, label: {
+                Text("lc.appList.abortInstallation".loc)
+            })
+        } message: {
+            Text("lc.appList.installReplaceTip".loc)
+        }
         .alert("lc.webView.runApp".loc, isPresented: $runWhenMultitaskAlert.show) {
             Button(role: .destructive) {
                 runWhenMultitaskAlert.close(result: true)
@@ -516,7 +576,7 @@ struct LCHomeView: View, LCAppModelDelegate {
     }
 
     private func pageCount(metrics: LCGridMetrics) -> Int {
-        return max(1, ((arrangedItems.map { $0.pos }.max() ?? 0) / metrics.capacity) + 1)
+        return max(1, ((displayItems.map { $0.pos }.max() ?? 0) / metrics.capacity) + 1)
     }
 
     private func displayCenter(for item: LCDesktopItem, metrics: LCGridMetrics) -> CGPoint {
@@ -531,7 +591,7 @@ struct LCHomeView: View, LCAppModelDelegate {
 
     // MARK: pages and cells
     private func pageView(page: Int, metrics: LCGridMetrics) -> some View {
-        let pageItems = arrangedItems.filter { $0.pos / metrics.capacity == page }
+        let pageItems = displayItems.filter { $0.pos / metrics.capacity == page }
         let occupiedSlots = Set(pageItems.map { $0.pos })
         return ZStack(alignment: .topLeading) {
             ForEach(0..<metrics.capacity, id: \.self) { local in
@@ -590,6 +650,8 @@ struct LCHomeView: View, LCAppModelDelegate {
                 colors: [Color(red: 0.10, green: 0.45, blue: 0.96), Color(red: 0.16, green: 0.72, blue: 0.96)],
                 systemImage: "plus"
             )
+        case .installing:
+            installingCellContent()
         case .tweaks:
             systemCellContent(
                 title: "lc.tabView.tweaks".loc,
@@ -719,6 +781,27 @@ struct LCHomeView: View, LCAppModelDelegate {
             out[id] = index
         }
         return out
+    }
+
+    // duo v17: while a desktop install runs, a placeholder item occupies the
+    // slot the new app will land on (first slot after the current maximum,
+    // exactly where refreshArrangement puts apps without a stored position)
+    private var displayItems: [LCDesktopItem] {
+        guard installprogressVisible else {
+            return arrangedItems
+        }
+        let nextPos = (arrangedItems.map { $0.pos }.max() ?? -1) + 1
+        return arrangedItems + [LCDesktopItem(id: "sys.installing", kind: .installing, app: nil, pos: nextPos)]
+    }
+
+    private var installDisplayProgress: Float {
+        if downloadHelper.isDownloading {
+            return downloadHelper.downloadProgress * installProgressBase
+        }
+        if installprogressVisible {
+            return installProgressBase + installProgressPercentage * (1 - installProgressBase)
+        }
+        return 0
     }
 
     private func refreshArrangement() {
@@ -856,7 +939,8 @@ struct LCHomeView: View, LCAppModelDelegate {
                     view
                 } else {
                     view.onTapGesture {
-                        sharedModel.selectedTab = .apps
+                        // duo v17: install in place on the desktop, no jump to the list page
+                        showInstallChoice = true
                     }
                     .contextMenu {
                         Button {
@@ -868,6 +952,8 @@ struct LCHomeView: View, LCAppModelDelegate {
                     }
                 }
             }
+        case .installing:
+            installingCellContent()
         case .tweaks:
             systemCellContent(
                 title: "lc.tabView.tweaks".loc,
@@ -962,6 +1048,34 @@ struct LCHomeView: View, LCAppModelDelegate {
             }
             .frame(width: 62, height: 62)
             Text(title)
+                .font(.system(size: 12))
+                .foregroundColor(.white)
+                .shadow(color: .black.opacity(0.5), radius: 2, x: 0, y: 1)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .frame(height: 30, alignment: .top)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    // duo v17: iOS-style installing placeholder (dimmed icon + circular progress ring)
+    private func installingCellContent() -> some View {
+        let progress = installDisplayProgress
+        return VStack(spacing: 5) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.gray.opacity(0.5))
+                Circle()
+                    .stroke(Color.white.opacity(0.35), lineWidth: 4)
+                    .frame(width: 38, height: 38)
+                Circle()
+                    .trim(from: 0, to: CGFloat(max(0, min(progress, 1))))
+                    .stroke(Color.white, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    .frame(width: 38, height: 38)
+                    .rotationEffect(.degrees(-90))
+            }
+            .frame(width: 62, height: 62)
+            Text("lc.home.installing".loc)
                 .font(.system(size: 12))
                 .foregroundColor(.white)
                 .shadow(color: .black.opacity(0.5), radius: 2, x: 0, y: 1)
@@ -1179,4 +1293,388 @@ struct LCHomeView: View, LCAppModelDelegate {
             }
         }
     }
+}
+
+
+// MARK: - duo v17: desktop install engine
+// The very same install pipeline LCAppListView uses (decompress -> replace
+// choice -> patch & sign -> append to SharedModel), hosted by the home view
+// so installing no longer jumps to the list page. State names intentionally
+// mirror LCAppListView's so the pipeline code is unchanged.
+extension LCHomeView {
+
+    func startInstallApp(_ fileUrl:URL) async {
+        do {
+            self.installprogressVisible = true
+            try await installIpaFile(fileUrl)
+            try FileManager.default.removeItem(at: fileUrl)
+        } catch {
+            errorInfo = error.localizedDescription
+            errorShow = true
+            self.installprogressVisible = false
+        }
+    }
+    
+    nonisolated func decompress(_ path: String, _ destination: String ,_ progress: Progress) async -> Int32 {
+        extract(path, destination, progress)
+    }
+    
+    func installIpaFile(_ url:URL) async throws {
+        let fm = FileManager()
+        
+        let installProgress = Progress.discreteProgress(totalUnitCount: 100)
+        self.installProgressPercentage = 0.0
+        self.installObserver = installProgress.observe(\.fractionCompleted) { p, v in
+            DispatchQueue.main.async {
+                self.installProgressPercentage = Float(p.fractionCompleted)
+            }
+        }
+        let decompressProgress = Progress.discreteProgress(totalUnitCount: 100)
+        installProgress.addChild(decompressProgress, withPendingUnitCount: 80)
+        let payloadPath = fm.temporaryDirectory.appendingPathComponent("Payload")
+        if fm.fileExists(atPath: payloadPath.path) {
+            try fm.removeItem(at: payloadPath)
+        }
+        
+        // decompress
+        guard await decompress(url.path, fm.temporaryDirectory.path, decompressProgress) == 0 else {
+            throw "lc.appList.urlFileIsNotIpaError".loc
+        }
+
+        let payloadContents = try fm.contentsOfDirectory(atPath: payloadPath.path)
+        var appBundleName : String? = nil
+        for fileName in payloadContents {
+            if fileName.hasSuffix(".app") {
+                appBundleName = fileName
+                break
+            }
+        }
+        guard let appBundleName = appBundleName else {
+            throw "lc.appList.bundleNotFondError".loc
+        }
+
+        let appFolderPath = payloadPath.appendingPathComponent(appBundleName)
+        
+        guard let newAppInfo = LCAppInfo(bundlePath: appFolderPath.path) else {
+            throw "lc.appList.infoPlistCannotReadError".loc
+        }
+
+        var appRelativePath = "\(newAppInfo.bundleIdentifier()!.sanitizeNonACSII()).app"
+        var outputFolder = LCPath.bundlePath.appendingPathComponent(appRelativePath)
+        var appToReplace : LCAppModel? = nil
+        // Folder exist! show alert for user to choose which bundle to replace
+        var sameBundleIdApp = sharedModel.apps.filter { app in
+            return app.appInfo.bundleIdentifier()! == newAppInfo.bundleIdentifier()
+        }
+        if sameBundleIdApp.count == 0 {
+            sameBundleIdApp = sharedModel.hiddenApps.filter { app in
+                return app.appInfo.bundleIdentifier()! == newAppInfo.bundleIdentifier()
+            }
+            
+            // we found a hidden app, we need to authenticate before proceeding
+            if sameBundleIdApp.count > 0 && !sharedModel.isHiddenAppUnlocked {
+                do {
+                    if !(try await LCUtils.authenticateUser()) {
+                        self.installprogressVisible = false
+                        return
+                    }
+                } catch {
+                    errorInfo = error.localizedDescription
+                    errorShow = true
+                    self.installprogressVisible = false
+                    return
+                }
+            }
+            
+        }
+        
+        if fm.fileExists(atPath: outputFolder.path) || sameBundleIdApp.count > 0 {
+            appRelativePath = "\(newAppInfo.bundleIdentifier()!)_\(Int(CFAbsoluteTimeGetCurrent())).app"
+            
+            self.installOptions = [AppReplaceOption(isReplace: false, nameOfFolderToInstall: appRelativePath)]
+            
+            for app in sameBundleIdApp {
+                self.installOptions.append(AppReplaceOption(isReplace: true, nameOfFolderToInstall: app.appInfo.relativeBundlePath, appToReplace: app))
+            }
+
+            guard let installOptionChosen = await installReplaceAlert.open() else {
+                // user cancelled
+                self.installprogressVisible = false
+                try fm.removeItem(at: payloadPath)
+                return
+            }
+            
+            if let appToReplace = installOptionChosen.appToReplace, appToReplace.uiIsShared {
+                outputFolder = LCPath.lcGroupBundlePath.appendingPathComponent(installOptionChosen.nameOfFolderToInstall)
+            } else {
+                outputFolder = LCPath.bundlePath.appendingPathComponent(installOptionChosen.nameOfFolderToInstall)
+            }
+            appRelativePath = installOptionChosen.nameOfFolderToInstall
+            appToReplace = installOptionChosen.appToReplace
+            if installOptionChosen.isReplace {
+                try fm.removeItem(at: outputFolder)
+            }
+        }
+        // Move it!
+        try fm.moveItem(at: appFolderPath, to: outputFolder)
+        let finalNewApp = LCAppInfo(bundlePath: outputFolder.path)
+        finalNewApp?.relativeBundlePath = appRelativePath
+        
+        guard let finalNewApp else {
+            errorInfo = "lc.appList.appInfoInitError".loc
+            errorShow = true
+            return
+        }
+        
+        // patch and sign it
+        var signError : String? = nil
+        var signSuccess = false
+        await withUnsafeContinuation({ c in
+            if appToReplace?.uiDontSign ?? false || LCUtils.appGroupUserDefault.bool(forKey: "LCDontSignApp") {
+                finalNewApp.dontSign = true
+            }
+            finalNewApp.patchExecAndSignIfNeed(completionHandler: { success, error in
+                signError = error
+                signSuccess = success
+                c.resume()
+            }, progressHandler: { signProgress in
+                installProgress.addChild(signProgress!, withPendingUnitCount: 20)
+            }, forceSign: false)
+        })
+        
+        // we leave it unsigned even if signing failed
+        if let signError {
+            if signSuccess {
+                errorInfo = "\("lc.appList.signSuccessWithError".loc)\n\n\(signError)"
+            } else {
+                errorInfo = signError.loc
+            }
+            errorShow = true
+        }
+        
+        if let appToReplace {
+            LCAppModel.copy(fromApp: appToReplace, toAppInfo: finalNewApp)
+        } else {
+            // enable SDK version spoof by defalut
+            finalNewApp.spoofSDKVersion = true
+        }
+        finalNewApp.installationDate = Date.now
+        
+        DispatchQueue.main.async {
+            if let appToReplace {
+                let newAppModel = LCAppModel(appInfo: finalNewApp, delegate: self)
+                
+                if appToReplace.uiIsHidden {
+                    sharedModel.hiddenApps.removeAll { $0 == appToReplace }
+                    sharedModel.hiddenApps.append(newAppModel)
+                } else {
+                    sharedModel.apps.removeAll { $0 == appToReplace }
+                    sharedModel.apps.append(newAppModel)
+                }
+
+            } else {
+                let newAppModel = LCAppModel(appInfo: finalNewApp, delegate: self)
+                sharedModel.apps.append(newAppModel)
+                
+                // add url schemes
+                if let urlSchemes = finalNewApp.urlSchemes(), urlSchemes.count > 0 {
+                    UserDefaults.lcShared().mutableArrayValue(forKey: "LCGuestURLSchemes")
+                        .addObjects(from: urlSchemes as! [Any])
+                }
+            }
+
+            self.installprogressVisible = false
+        }
+    }
+    
+    func startInstallFromUrl() async {
+        guard let installUrlStr = await installUrlInput.open(), installUrlStr.count > 0 else {
+            return
+        }
+        if let url = URL(string:installUrlStr), url.scheme?.lowercased() == "itms-services" {
+            await installFromPlist(urlStr: installUrlStr)
+            return
+        }
+        await installFromUrl(urlStr: installUrlStr)
+    }
+    
+    func installFromPlist(urlStr: String) async {
+        if self.installprogressVisible {
+            return
+        }
+        
+        if sharedModel.multiLCStatus == 2 {
+            errorInfo = "lc.appList.manageInPrimaryTip".loc
+            errorShow = true
+            return
+        }
+        
+        var plistUrlStr = urlStr.trimmingCharacters(in: .whitespacesAndNewlines)
+        
+        if plistUrlStr.lowercased().hasPrefix("itms-services://") {
+            if let urlComponents = URLComponents(string: plistUrlStr),
+               let queryItems = urlComponents.queryItems,
+               let urlParam = queryItems.first(where: { $0.name == "url" })?.value {
+                plistUrlStr = urlParam
+            } else {
+                errorInfo = "lc.appList.plistInvalidError".loc
+                errorShow = true
+                return
+            }
+        }
+        
+        guard let plistUrl = URL(string: plistUrlStr) else {
+            errorInfo = "lc.appList.urlInvalidError".loc
+            errorShow = true
+            return
+        }
+        
+        do {
+            let (data, _) = try await URLSession.shared.data(from: plistUrl)
+            
+            guard let plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+                  let items = plist["items"] as? [[String: Any]],
+                  let firstItem = items.first,
+                  let assets = firstItem["assets"] as? [[String: Any]] else {
+                errorInfo = "lc.appList.plistParseError".loc
+                errorShow = true
+                return
+            }
+            
+            var ipaUrlStr: String?
+            for asset in assets {
+                if let kind = asset["kind"] as? String, kind == "software-package",
+                   let url = asset["url"] as? String {
+                    ipaUrlStr = url
+                    break
+                }
+            }
+            
+            guard let ipaUrlStr else {
+                errorInfo = "lc.appList.plistNoIpaError".loc
+                errorShow = true
+                return
+            }
+            
+            await installFromUrl(urlStr: ipaUrlStr)
+            
+        } catch {
+            errorInfo = error.localizedDescription
+            errorShow = true
+        }
+    }
+    
+    func installFromUrl(urlStr: String) async {
+        // ignore any install request if we are installing another app
+        if self.installprogressVisible {
+            return
+        }
+        
+        if sharedModel.multiLCStatus == 2 {
+            errorInfo = "lc.appList.manageInPrimaryTip".loc
+            errorShow = true
+            return
+        }
+        
+        guard var installUrl = URL(string: urlStr) else {
+            errorInfo = "lc.appList.urlInvalidError".loc
+            errorShow = true
+            return
+        }
+        
+        self.installprogressVisible = true
+        defer {
+            self.installprogressVisible = false
+        }
+        
+        if installUrl.isFileURL {
+            // install from local, we directly call local install method
+            let fileExtension = installUrl.pathExtension.lowercased()
+            if fileExtension != "ipa" && fileExtension != "tipa" {
+                errorInfo = "lc.appList.urlFileIsNotIpaError".loc
+                errorShow = true
+                return
+            }
+            
+            let fm = FileManager.default
+            var didStartAccessing = false
+            if !fm.isReadableFile(atPath: installUrl.path),
+               let bookmarkData = LCUtils.appGroupUserDefault.data(forKey: "LCLaunchExtensionFileBookmark") {
+                do {
+                    var isStale = false
+                    let resolvedURL = try URL(
+                        resolvingBookmarkData: bookmarkData,
+                        options: URL.BookmarkResolutionOptions(rawValue: 1 << 10),
+                        relativeTo: nil,
+                        bookmarkDataIsStale: &isStale
+                    )
+                    installUrl = resolvedURL
+                    didStartAccessing = resolvedURL.startAccessingSecurityScopedResource()
+                } catch {
+                    errorInfo =  "Failed to resolve shared IPA bookmark: \(error.localizedDescription)"
+                    errorShow = true
+                    return
+                }
+            }
+
+            if !fm.isReadableFile(atPath: installUrl.path) && !didStartAccessing {
+                didStartAccessing = installUrl.startAccessingSecurityScopedResource()
+            }
+
+            if !fm.isReadableFile(atPath: installUrl.path) && !didStartAccessing {
+                errorInfo = "lc.appList.ipaAccessError".loc
+                errorShow = true
+                return
+            }
+            
+            defer {
+                if didStartAccessing {
+                    installUrl.stopAccessingSecurityScopedResource()
+                }
+            }
+            
+            do {
+                try await installIpaFile(installUrl)
+            } catch {
+                errorInfo = error.localizedDescription
+                errorShow = true
+            }
+            
+            do {
+                // delete ipa if it's in inbox
+                var shouldDelete = false
+                if let documentsDirectory = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+                    let inboxURL = documentsDirectory.appendingPathComponent("Inbox")
+                    shouldDelete = installUrl.deletingLastPathComponent().standardizedFileURL == inboxURL.standardizedFileURL
+                }
+                if shouldDelete {
+                    try fm.removeItem(at: installUrl)
+                }
+            } catch {
+                errorInfo = error.localizedDescription
+                errorShow = true
+            }
+            return
+        }
+        
+        do {
+            let fileManager = FileManager.default
+            let destinationURL = fileManager.temporaryDirectory.appendingPathComponent(installUrl.lastPathComponent)
+            if fileManager.fileExists(atPath: destinationURL.path) {
+                try fileManager.removeItem(at: destinationURL)
+            }
+            
+            try await downloadHelper.download(url: installUrl, to: destinationURL)
+            if downloadHelper.cancelled {
+                return
+            }
+            try await installIpaFile(destinationURL)
+            try fileManager.removeItem(at: destinationURL)
+        } catch {
+            errorInfo = error.localizedDescription
+            errorShow = true
+        }
+        
+    }
+    
 }

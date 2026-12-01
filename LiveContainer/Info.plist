@@ -71,6 +71,8 @@
 	</array>
 	<key>GCSupportsControllerUserInteraction</key>
 	<true/>
+	<key>GCSupportsGameMode</key>
+	<true/>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.education</string>
 	<key>LSApplicationQueriesSchemes</key>
@@ -80,6 +82,8 @@
 		<string>livecontainer2</string>
 		<string>livecontainer3</string>
 	</array>
+	<key>LSSupportsGameMode</key>
+	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>MusicHapticsSupported</key>

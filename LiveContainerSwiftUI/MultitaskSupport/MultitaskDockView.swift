@@ -9,6 +9,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import Combine
+import GameController
 
 // MARK: - App Info Provider
 class AppInfoProvider {
@@ -822,6 +823,8 @@ public struct MultitaskDockSwiftView: View {
     @EnvironmentObject var dockManager: MultitaskDockManager
     @State private var dragOffset = CGSize.zero
     @State private var isMoving: Bool = false
+    // duo v17: gamepad page presented from the dock's gamepad button
+    @State private var showGamepadPage = false
     @AppStorage("LCHideCollapsedDock", store: LCUtils.appGroupUserDefault) var hideCollapsedDock: Bool = false
     
     // Calculate dynamic padding based on user settings
@@ -850,7 +853,12 @@ public struct MultitaskDockSwiftView: View {
                             .onTapGesture {
                                 dockManager.minimizeAllWindows()
                             }
-                        
+
+                        GamepadButtonView()
+                            .onTapGesture {
+                                showGamepadPage = true
+                            }
+
                         ForEach(dockManager.apps) { app in
                             AppIconView(app: app)
                         }
@@ -881,6 +889,9 @@ public struct MultitaskDockSwiftView: View {
 
 
         .ignoresSafeArea()
+        .sheet(isPresented: $showGamepadPage) {
+            LCGamepadView()
+        }
         .gesture(
             DragGesture(minimumDistance: 5)
             .onChanged { value in
@@ -1190,6 +1201,169 @@ struct LoadingIconView: View {
             ProgressView()
                 .progressViewStyle(CircularProgressViewStyle(tint: .white))
                 .scaleEffect(1.2)
+        }
+    }
+}
+
+// MARK: - Gamepad Button View (duo v17)
+@available(iOS 16.0, *)
+struct GamepadButtonView: View {
+    @EnvironmentObject var dockManager: MultitaskDockManager
+
+    var body: some View {
+        ZStack {
+            // duo v17: same dark-disc treatment as the two built-in dock buttons
+            Circle()
+                .fill(Color.black.opacity(0.45))
+                .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 1))
+                .frame(width: dockManager.adaptiveButtonSize, height: dockManager.adaptiveButtonSize)
+
+            Image(systemName: "gamecontroller")
+                .foregroundColor(.white)
+                .font(.system(size: dockManager.adaptiveButtonSize * 0.38, weight: .semibold))
+        }
+    }
+}
+
+// MARK: - Gamepad Page (duo v17)
+// Self-written controller page: connection status + live button test.
+// It reads the standard GameController profile, so iOS-level button
+// remapping (Settings -> General -> Game Controller) is reflected here
+// exactly as games see it. No mapping layer of our own.
+@available(iOS 16.0, *)
+struct LCGamepadView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var controllerNames: [String] = []
+    @State private var pressed: Set<String> = []
+
+    private let pollTimer = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
+
+    private struct PadButton: Identifiable {
+        let id: String
+        let label: String
+    }
+
+    private let padButtons: [PadButton] = [
+        PadButton(id: "A", label: "A"),
+        PadButton(id: "B", label: "B"),
+        PadButton(id: "X", label: "X"),
+        PadButton(id: "Y", label: "Y"),
+        PadButton(id: "LB", label: "LB"),
+        PadButton(id: "RB", label: "RB"),
+        PadButton(id: "LT", label: "LT"),
+        PadButton(id: "RT", label: "RT"),
+        PadButton(id: "UP", label: "↑"),
+        PadButton(id: "DOWN", label: "↓"),
+        PadButton(id: "LEFT", label: "←"),
+        PadButton(id: "RIGHT", label: "→"),
+        PadButton(id: "L3", label: "L3"),
+        PadButton(id: "R3", label: "R3"),
+        PadButton(id: "MENU", label: "Menu"),
+        PadButton(id: "OPTIONS", label: "Options"),
+    ]
+
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    // connection status card
+                    VStack(alignment: .leading, spacing: 8) {
+                        Image(systemName: "gamecontroller")
+                            .font(.system(size: 30))
+                        if let name = controllerNames.first {
+                            Text(name)
+                                .font(.title3)
+                                .fontWeight(.semibold)
+                            Text("lc.gamepad.connected".loc)
+                                .foregroundColor(.secondary)
+                        } else {
+                            Text("lc.gamepad.notConnected".loc)
+                                .font(.title3)
+                                .fontWeight(.semibold)
+                            Text("lc.gamepad.connectTip".loc)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+                    .background(Color(UIColor.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+
+                    // button test
+                    Text("lc.gamepad.buttonTest".loc)
+                        .font(.headline)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 68), spacing: 10)], spacing: 10) {
+                        ForEach(padButtons) { button in
+                            Text(button.label)
+                                .font(.system(size: 15, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .foregroundColor(pressed.contains(button.id) ? .white : .primary)
+                                .background(pressed.contains(button.id) ? Color.accentColor : Color(UIColor.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+                    Text("lc.gamepad.buttonTestTip".loc)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+
+                    // remapping note
+                    Text("lc.gamepad.remapTip".loc)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .padding(.top, 4)
+                }
+                .padding()
+            }
+            .navigationTitle("lc.gamepad.title".loc)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("lc.common.done".loc) {
+                        dismiss()
+                    }
+                }
+            }
+            .onAppear {
+                refreshControllers()
+            }
+            .onReceive(pollTimer) { _ in
+                refreshPressed()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect)) { _ in
+                refreshControllers()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidDisconnect)) { _ in
+                refreshControllers()
+            }
+        }
+    }
+
+    private func refreshControllers() {
+        controllerNames = GCController.controllers().map { $0.vendorName ?? "Game Controller" }
+        refreshPressed()
+    }
+
+    private func refreshPressed() {
+        var now = Set<String>()
+        if let gamepad = GCController.controllers().first?.extendedGamepad {
+            if gamepad.buttonA.isPressed { now.insert("A") }
+            if gamepad.buttonB.isPressed { now.insert("B") }
+            if gamepad.buttonX.isPressed { now.insert("X") }
+            if gamepad.buttonY.isPressed { now.insert("Y") }
+            if gamepad.leftShoulder.isPressed { now.insert("LB") }
+            if gamepad.rightShoulder.isPressed { now.insert("RB") }
+            if gamepad.leftTrigger.isPressed { now.insert("LT") }
+            if gamepad.rightTrigger.isPressed { now.insert("RT") }
+            if gamepad.dpad.up.isPressed { now.insert("UP") }
+            if gamepad.dpad.down.isPressed { now.insert("DOWN") }
+            if gamepad.dpad.left.isPressed { now.insert("LEFT") }
+            if gamepad.dpad.right.isPressed { now.insert("RIGHT") }
+            if gamepad.leftThumbstickButton?.isPressed ?? false { now.insert("L3") }
+            if gamepad.rightThumbstickButton?.isPressed ?? false { now.insert("R3") }
+            if gamepad.buttonMenu.isPressed { now.insert("MENU") }
+            if gamepad.buttonOptions?.isPressed ?? false { now.insert("OPTIONS") }
+        }
+        if now != pressed {
+            pressed = now
         }
     }
 }

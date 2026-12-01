@@ -31461,6 +31461,23 @@
         }
       }
     },
+    "lc.home.installing" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installing"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装中"
+          }
+        }
+      }
+    },
     "lc.home.moveToNextPage" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31491,6 +31508,125 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "移到上一页"
+          }
+        }
+      }
+    },
+    "lc.gamepad.buttonTest" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Button Test"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按键测试"
+          }
+        }
+      }
+    },
+    "lc.gamepad.buttonTestTip" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Press a button on the controller and the matching key lights up."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按下按键，对应的按键会亮起。"
+          }
+        }
+      }
+    },
+    "lc.gamepad.connectTip" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect a controller in Bluetooth settings."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在蓝牙设置里连接手柄。"
+          }
+        }
+      }
+    },
+    "lc.gamepad.connected" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Controller connected"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手柄已连接"
+          }
+        }
+      }
+    },
+    "lc.gamepad.notConnected" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Controller Connected"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未连接手柄"
+          }
+        }
+      }
+    },
+    "lc.gamepad.remapTip" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To remap buttons: Settings -> General -> Game Controller -> Custom Controls. It applies system-wide, in every game."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "改键位：设置 → 通用 → 游戏手柄 → 自定控制。系统级生效，所有游戏通用。"
+          }
+        }
+      }
+    },
+    "lc.gamepad.title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Controller"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手柄"
           }
         }
       }
