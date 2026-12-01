@@ -40,16 +40,24 @@ mv ./tmp/SideStoreSupport.framework Payload/LiveContainer.app/Frameworks
 /usr/libexec/PlistBuddy -c "Add :PreferenceSpecifiers:3:DefaultValue bool false" ./Payload/LiveContainer.app/Settings.bundle/Root.plist
 
 # download SideStore
+# duo v16: use GameCase's self-built SideStore (release gc-sidestore on this fork,
+# extracted from the GameCase combined IPA) instead of the LC nightly build,
+# so refreshes done by the bundled SideStore keep the increased-memory entitlement.
 cd tmp
-wget https://github.com/LiveContainer/SideStore/releases/download/nightly/SideStore.ipa
-unzip SideStore.ipa
+wget https://github.com/642223522/LiveContainer/releases/download/gc-sidestore/GCSideStore.ipa
+unzip GCSideStore.ipa
 cd ..
 
 # SideStore
 mv ./tmp/Payload/SideStore.app ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework
-./dylibify ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore.dylib
-rm ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore
-mv ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore.dylib ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore
+# GC's SideStore binary is already dylibified; only dylibify when it is still a plain executable
+if otool -hv ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore | grep -q DYLIB; then
+  echo "SideStore binary already dylibified, skipping dylibify"
+else
+  ./dylibify ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore.dylib
+  rm ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore
+  mv ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore.dylib ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore
+fi
 ldid -S"" ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore
 cp ./.github/sidelc/LCAppInfo.plist ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/
 
