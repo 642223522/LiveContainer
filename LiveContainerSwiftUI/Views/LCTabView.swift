@@ -286,6 +286,8 @@ private enum LCDesktopItemKind {
     case install
     case tweaks
     case settings
+    // duo v18: entry to the builtin SideStore, shown only when it exists
+    case sideStore
     // duo v17: placeholder cell shown while a desktop install runs
     case installing
 }
@@ -664,6 +666,8 @@ struct LCHomeView: View, LCAppModelDelegate {
                 colors: [Color(red: 0.56, green: 0.57, blue: 0.61), Color(red: 0.34, green: 0.35, blue: 0.39)],
                 systemImage: "gearshape.fill"
             )
+        case .sideStore:
+            sideStoreCellContent()
         }
     }
 
@@ -814,6 +818,9 @@ struct LCHomeView: View, LCAppModelDelegate {
             all.append(LCDesktopItem(id: "sys.tweaks", kind: .tweaks, app: nil))
         }
         all.append(LCDesktopItem(id: "sys.settings", kind: .settings, app: nil))
+        if UserDefaults.sideStoreExist() {
+            all.append(LCDesktopItem(id: "sys.sidestore", kind: .sideStore, app: nil))
+        }
 
         let positions = loadPositions()
         var seen = Set<Int>()
@@ -1002,6 +1009,26 @@ struct LCHomeView: View, LCAppModelDelegate {
                     }
                 }
             }
+        case .sideStore:
+            sideStoreCellContent()
+            .contentShape(Rectangle())
+            .apply { view in
+                if editing {
+                    view
+                } else {
+                    view.onTapGesture {
+                        LCUtils.openSideStore(delegate: self)
+                    }
+                    .contextMenu {
+                        Button {
+                            editing = true
+                        } label: {
+                            Label("lc.common.move".loc, systemImage: "hand.draw")
+                        }
+                        pageMoveMenuItems(item, capacity: capacity)
+                    }
+                }
+            }
         }
     }
 
@@ -1048,6 +1075,22 @@ struct LCHomeView: View, LCAppModelDelegate {
             }
             .frame(width: 62, height: 62)
             Text(title)
+                .font(.system(size: 12))
+                .foregroundColor(.white)
+                .shadow(color: .black.opacity(0.5), radius: 2, x: 0, y: 1)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .frame(height: 30, alignment: .top)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    // duo v18: desktop entry to the builtin SideStore, with its real app icon
+    private func sideStoreCellContent() -> some View {
+        VStack(spacing: 5) {
+            IconImageView(icon: BuiltInSideStoreAppInfo.shared.iconIsDarkIcon(darkModeIcon) ?? UIImage())
+                .frame(width: 62, height: 62)
+            Text("lc.home.sideStore".loc)
                 .font(.system(size: 12))
                 .foregroundColor(.white)
                 .shadow(color: .black.opacity(0.5), radius: 2, x: 0, y: 1)

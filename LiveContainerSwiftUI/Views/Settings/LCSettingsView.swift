@@ -82,6 +82,15 @@ struct LCSettingsView: View {
     var body: some View {
         NavigationView {
             Form {
+                if UserDefaults.sideStoreExist() {
+                    Section {
+                        Button {
+                            LCUtils.openSideStore()
+                        } label: {
+                            Text("lc.settings.openSideStore".loc)
+                        }
+                    }
+                }
                 if sharedModel.multiLCStatus != 2 {
                     Section{
                         if !certificateDataFound {

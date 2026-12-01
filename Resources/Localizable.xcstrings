@@ -26714,6 +26714,23 @@
         }
       }
     },
+    "lc.settings.openSideStore" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open SideStore"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开 SideStore"
+          }
+        }
+      }
+    },
     "lc.settings.redirectURLToHost" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -31508,6 +31525,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "移到上一页"
+          }
+        }
+      }
+    },
+    "lc.home.sideStore" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SideStore"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SideStore"
           }
         }
       }
