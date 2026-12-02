@@ -797,6 +797,18 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
 
 static NSString *const LCDuoDockEdgeKey = @"LCDuoDockEdge";
 static NSString *const LCDuoDockYRatioKey = @"LCDuoDockYRatio";
+// Duo v21: the tab can also stick to the top/bottom edges (in games a tab on
+// the left/right edge is too easy to hit by accident). The edge becomes a
+// four-value enum under a new key; the legacy bool key (YES = left) is still
+// read when the new key is absent and still written for downgrade safety.
+static NSString *const LCDuoDockEdgeV2Key = @"LCDuoDockEdgeV2";
+static NSString *const LCDuoDockXRatioKey = @"LCDuoDockXRatio";
+typedef NS_ENUM(NSInteger, LCDuoDockEdge) {
+    LCDuoDockEdgeLeft = 0,
+    LCDuoDockEdgeRight = 1,
+    LCDuoDockEdgeTop = 2,
+    LCDuoDockEdgeBottom = 3,
+};
 static const CGFloat LCDuoDockTabWidth = 30.0;
 static const CGFloat LCDuoDockTabHeight = 68.0;
 static const CGFloat LCDuoDockColumnWidth = 46.0;
@@ -840,8 +852,9 @@ static const CGFloat LCDuoDockPadding = 6.0;
 @property (nonatomic, strong) UIView *containerView;
 @property (nonatomic, assign) BOOL installed;
 @property (nonatomic, assign) BOOL expanded;
-@property (nonatomic, assign) BOOL onLeftEdge;
+@property (nonatomic, assign) LCDuoDockEdge edge;
 @property (nonatomic, assign) CGFloat yRatio;
+@property (nonatomic, assign) CGFloat xRatio;
 @property (nonatomic, assign) CGFloat dragDistance;
 @property (nonatomic, assign) CGPoint dragStartCenter;
 + (instancetype)sharedController;
@@ -863,9 +876,19 @@ static const CGFloat LCDuoDockPadding = 6.0;
     self = [super init];
     if (self) {
         NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults;
-        _onLeftEdge = [[defaults objectForKey:LCDuoDockEdgeKey] boolValue];
+        NSNumber *edgeV2 = [defaults objectForKey:LCDuoDockEdgeV2Key];
+        if (edgeV2 && edgeV2.integerValue >= LCDuoDockEdgeLeft && edgeV2.integerValue <= LCDuoDockEdgeBottom) {
+            _edge = (LCDuoDockEdge)edgeV2.integerValue;
+        } else if ([defaults objectForKey:LCDuoDockEdgeKey]) {
+            // Legacy v20 storage: bool, YES = left edge, NO = right edge.
+            _edge = [[defaults objectForKey:LCDuoDockEdgeKey] boolValue] ? LCDuoDockEdgeLeft : LCDuoDockEdgeRight;
+        } else {
+            _edge = LCDuoDockEdgeRight;
+        }
         NSNumber *yRatio = [defaults objectForKey:LCDuoDockYRatioKey];
         _yRatio = (yRatio && yRatio.doubleValue > 0.0 && yRatio.doubleValue < 1.0) ? yRatio.doubleValue : 0.5;
+        NSNumber *xRatio = [defaults objectForKey:LCDuoDockXRatioKey];
+        _xRatio = (xRatio && xRatio.doubleValue > 0.0 && xRatio.doubleValue < 1.0) ? xRatio.doubleValue : 0.5;
     }
     return self;
 }
@@ -940,21 +963,55 @@ static const CGFloat LCDuoDockPadding = 6.0;
     return button;
 }
 
+- (BOOL)isHorizontalEdge {
+    return self.edge == LCDuoDockEdgeTop || self.edge == LCDuoDockEdgeBottom;
+}
+
 - (void)rebuildContent {
     for (UIView *subview in [self.containerView.subviews copy]) {
         [subview removeFromSuperview];
     }
+    BOOL horizontal = [self isHorizontalEdge];
     if (!self.expanded) {
         UIButton *tab = [UIButton buttonWithType:UIButtonTypeCustom];
-        tab.frame = CGRectMake(0, 0, LCDuoDockTabWidth, LCDuoDockTabHeight);
+        tab.frame = horizontal ? CGRectMake(0, 0, LCDuoDockTabHeight, LCDuoDockTabWidth)
+                               : CGRectMake(0, 0, LCDuoDockTabWidth, LCDuoDockTabHeight);
         UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:13.0 weight:UIImageSymbolWeightBold];
-        NSString *chevron = self.onLeftEdge ? @"chevron.right" : @"chevron.left";
+        NSString *chevron;
+        switch (self.edge) {
+            case LCDuoDockEdgeLeft:   chevron = @"chevron.right"; break;
+            case LCDuoDockEdgeTop:    chevron = @"chevron.down";  break;
+            case LCDuoDockEdgeBottom: chevron = @"chevron.up";    break;
+            case LCDuoDockEdgeRight:
+            default:                  chevron = @"chevron.left";  break;
+        }
         [tab setImage:[UIImage systemImageNamed:chevron withConfiguration:config] forState:UIControlStateNormal];
         tab.tintColor = UIColor.whiteColor;
         [tab addTarget:self action:@selector(toggleExpanded) forControlEvents:UIControlEventTouchUpInside];
         [self.containerView addSubview:tab];
         self.containerView.layer.cornerRadius = 15.0;
         self.containerView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.5];
+    } else if (horizontal) {
+        // Horizontal row along the top/bottom edge: same three slots in the
+        // same order as the vertical column (collapse, RETURN, gamepad).
+        CGFloat x = LCDuoDockPadding;
+        NSString *collapseSymbol = (self.edge == LCDuoDockEdgeTop) ? @"chevron.up" : @"chevron.down";
+        UIButton *collapseButton = [self makeDiscButtonWithSymbol:collapseSymbol action:@selector(toggleExpanded)];
+        collapseButton.frame = CGRectMake(x, LCDuoDockPadding, LCDuoDockButtonSize, LCDuoDockButtonSize);
+        [self.containerView addSubview:collapseButton];
+        x += LCDuoDockButtonSize + LCDuoDockSpacing;
+
+        UIButton *homeButton = [self makeDiscButtonWithSymbol:@"house" action:@selector(returnToLiveContainer)];
+        homeButton.frame = CGRectMake(x, LCDuoDockPadding, LCDuoDockButtonSize, LCDuoDockButtonSize);
+        [self.containerView addSubview:homeButton];
+        x += LCDuoDockButtonSize + LCDuoDockSpacing;
+
+        // Reserved gamepad slot, same as the vertical column.
+        UIView *gamepadSlot = [[UIView alloc] initWithFrame:CGRectMake(x, LCDuoDockPadding, LCDuoDockButtonSize, LCDuoDockButtonSize)];
+        [self.containerView addSubview:gamepadSlot];
+
+        self.containerView.layer.cornerRadius = 20.0;
+        self.containerView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.68];
     } else {
         CGFloat y = LCDuoDockPadding;
         UIButton *collapseButton = [self makeDiscButtonWithSymbol:@"chevron.down" action:@selector(toggleExpanded)];
@@ -987,21 +1044,35 @@ static const CGFloat LCDuoDockPadding = 6.0;
     if (size.width <= 0 || size.height <= 0) {
         return;
     }
-    CGFloat width = self.expanded ? LCDuoDockColumnWidth : LCDuoDockTabWidth;
-    CGFloat height = self.expanded
-        ? (LCDuoDockPadding * 2 + LCDuoDockButtonSize * 3 + LCDuoDockSpacing * 2)
-        : LCDuoDockTabHeight;
-    CGFloat x = self.onLeftEdge ? 0.0 : (size.width - width);
-    CGFloat centerY = self.yRatio * size.height;
-    CGFloat minY = height / 2.0 + 30.0;
-    CGFloat maxY = size.height - height / 2.0 - 30.0;
-    if (maxY < minY) {
-        centerY = size.height / 2.0;
+    CGFloat barLength = LCDuoDockPadding * 2 + LCDuoDockButtonSize * 3 + LCDuoDockSpacing * 2;
+    CGFloat width, height, centerX, centerY;
+    if ([self isHorizontalEdge]) {
+        width = self.expanded ? barLength : LCDuoDockTabHeight;
+        height = self.expanded ? LCDuoDockColumnWidth : LCDuoDockTabWidth;
+        CGFloat centerRatioX = self.xRatio * size.width;
+        CGFloat minX = width / 2.0 + 30.0;
+        CGFloat maxX = size.width - width / 2.0 - 30.0;
+        if (maxX < minX) {
+            centerX = size.width / 2.0;
+        } else {
+            centerX = MIN(MAX(centerRatioX, minX), maxX);
+        }
+        centerY = (self.edge == LCDuoDockEdgeTop) ? height / 2.0 : (size.height - height / 2.0);
     } else {
-        centerY = MIN(MAX(centerY, minY), maxY);
+        width = self.expanded ? LCDuoDockColumnWidth : LCDuoDockTabWidth;
+        height = self.expanded ? barLength : LCDuoDockTabHeight;
+        CGFloat centerRatioY = self.yRatio * size.height;
+        CGFloat minY = height / 2.0 + 30.0;
+        CGFloat maxY = size.height - height / 2.0 - 30.0;
+        if (maxY < minY) {
+            centerY = size.height / 2.0;
+        } else {
+            centerY = MIN(MAX(centerRatioY, minY), maxY);
+        }
+        centerX = (self.edge == LCDuoDockEdgeLeft) ? width / 2.0 : (size.width - width / 2.0);
     }
     self.containerView.bounds = CGRectMake(0, 0, width, height);
-    self.containerView.center = CGPointMake(x + width / 2.0, centerY);
+    self.containerView.center = CGPointMake(centerX, centerY);
 }
 
 - (void)toggleExpanded {
@@ -1051,16 +1122,44 @@ static const CGFloat LCDuoDockPadding = 6.0;
                 return;
             }
             CGSize size = self.window.bounds.size;
-            self.onLeftEdge = self.containerView.center.x < size.width / 2.0;
+            // Snap to the nearest of the four edges.
+            CGPoint dropCenter = self.containerView.center;
+            LCDuoDockEdge newEdge = LCDuoDockEdgeLeft;
+            CGFloat nearest = dropCenter.x;
+            if (size.width - dropCenter.x < nearest) {
+                nearest = size.width - dropCenter.x;
+                newEdge = LCDuoDockEdgeRight;
+            }
+            if (dropCenter.y < nearest) {
+                nearest = dropCenter.y;
+                newEdge = LCDuoDockEdgeTop;
+            }
+            if (size.height - dropCenter.y < nearest) {
+                newEdge = LCDuoDockEdgeBottom;
+            }
+            BOOL edgeChanged = (newEdge != self.edge);
+            self.edge = newEdge;
             if (size.height > 0) {
-                self.yRatio = self.containerView.center.y / size.height;
+                self.yRatio = dropCenter.y / size.height;
+            }
+            if (size.width > 0) {
+                self.xRatio = dropCenter.x / size.width;
             }
             NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults;
-            [defaults setObject:@(self.onLeftEdge) forKey:LCDuoDockEdgeKey];
+            [defaults setObject:@(self.edge) forKey:LCDuoDockEdgeV2Key];
+            [defaults setObject:@(self.edge == LCDuoDockEdgeLeft) forKey:LCDuoDockEdgeKey];
             [defaults setObject:@(self.yRatio) forKey:LCDuoDockYRatioKey];
+            [defaults setObject:@(self.xRatio) forKey:LCDuoDockXRatioKey];
             [defaults synchronize];
             [UIView animateWithDuration:0.2 animations:^{
-                [self layoutDock];
+                if (edgeChanged) {
+                    // Orientation (and the tab's chevron) depends on the
+                    // edge, so a cross-edge drag needs a content rebuild,
+                    // not just a re-layout.
+                    [self rebuildContent];
+                } else {
+                    [self layoutDock];
+                }
             }];
             break;
         }
