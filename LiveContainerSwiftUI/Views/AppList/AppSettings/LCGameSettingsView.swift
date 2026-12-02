@@ -410,23 +410,6 @@ struct LCGameSettingsView: View {
         } message: {
             Text("lc.gameSettings.resetDescription".loc)
         }
-        .fileImporter(isPresented: $showDatapackPicker, allowedContentTypes: [.item, .folder]) { result in
-            Task { await importDatapack(result: result) }
-        }
-        .fileImporter(isPresented: $showSavePicker, allowedContentTypes: [.folder]) { result in
-            Task { await importSave(result: result) }
-        }
-        .fileImporter(isPresented: $showModPicker, allowedContentTypes: [.folder], allowsMultipleSelection: true) { result in
-            Task { await importMods(result: result) }
-        }
-        .fileImporter(isPresented: $showCheatPicker, allowedContentTypes: [.text, .data], allowsMultipleSelection: true) { result in
-            Task { await importCheats(result: result) }
-        }
-        .sheet(isPresented: $showShare) {
-            if let shareURL {
-                ActivityViewController(activityItems: [shareURL])
-            }
-        }
     }
 
     private var cheatOverwriteMessage: String {
@@ -550,6 +533,14 @@ struct LCGameSettingsView: View {
             Text("lc.save.section".loc)
         } footer: {
             Text("lc.save.note".loc)
+        }
+        .fileImporter(isPresented: $showSavePicker, allowedContentTypes: [.folder]) { result in
+            Task { await importSave(result: result) }
+        }
+        .sheet(isPresented: $showShare) {
+            if let shareURL {
+                ActivityViewController(activityItems: [shareURL])
+            }
         }
     }
 
@@ -714,6 +705,9 @@ struct LCGameSettingsView: View {
             Text("lc.datapack.section".loc)
         } footer: {
             Text("lc.datapack.note".loc)
+        }
+        .fileImporter(isPresented: $showDatapackPicker, allowedContentTypes: [.item, .folder]) { result in
+            Task { await importDatapack(result: result) }
         }
     }
 
@@ -902,6 +896,9 @@ struct LCGameSettingsView: View {
             Text("lc.mods.section".loc)
         } footer: {
             Text("lc.mods.note".loc)
+        }
+        .fileImporter(isPresented: $showModPicker, allowedContentTypes: [.folder], allowsMultipleSelection: true) { result in
+            Task { await importMods(result: result) }
         }
     }
 
@@ -1151,6 +1148,9 @@ struct LCGameSettingsView: View {
             Text("lc.cheats.section".loc)
         } footer: {
             Text("lc.cheats.note".loc)
+        }
+        .fileImporter(isPresented: $showCheatPicker, allowedContentTypes: [.text, .data], allowsMultipleSelection: true) { result in
+            Task { await importCheats(result: result) }
         }
     }
 
