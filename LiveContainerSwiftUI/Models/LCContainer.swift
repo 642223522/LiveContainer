@@ -180,6 +180,54 @@ class LCContainer : ObservableObject, Hashable {
     }
 }
 
+extension LCContainer {
+    // duo v22: container folders carry the app's name (GC-style) instead of a
+    // bare UUID, so the folder shown in Files and the name shown in the UI are
+    // the same thing. Characters that can't live in a folder name are
+    // replaced, leading dots are stripped (a dot-prefixed folder would be
+    // skipped by game engines scanning the data folder), and the result is
+    // capped at 80 characters.
+    static func sanitizedFolderBase(_ raw: String) -> String {
+        var s = raw
+        for bad in ["/", "\\", ":", "\0"] {
+            s = s.replacingOccurrences(of: bad, with: "_")
+        }
+        s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasPrefix(".") {
+            s.removeFirst()
+        }
+        s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.count > 80 {
+            s = String(s.prefix(80))
+        }
+        return s.isEmpty ? "App" : s
+    }
+
+    // First folder name under the container parent dir that is not taken:
+    // the base itself, else "base 2", "base 3", ... The parent dir holds
+    // every app's containers, so this also keeps two apps that share one
+    // display name from colliding. `excluding` is the caller's own current
+    // folder name during a rename, which never counts as taken.
+    static func uniqueFolderName(base: String, isShared: Bool, excluding: String? = nil) -> String {
+        let parent = isShared ? LCPath.lcGroupDataPath : LCPath.dataPath
+        let fm = FileManager.default
+        func taken(_ name: String) -> Bool {
+            if name == excluding {
+                return false
+            }
+            return fm.fileExists(atPath: parent.appendingPathComponent(name).path)
+        }
+        if !taken(base) {
+            return base
+        }
+        var i = 2
+        while taken("\(base) \(i)") {
+            i += 1
+        }
+        return "\(base) \(i)"
+    }
+}
+
 extension LCAppInfo {
     var containers : [LCContainer] {
         get {

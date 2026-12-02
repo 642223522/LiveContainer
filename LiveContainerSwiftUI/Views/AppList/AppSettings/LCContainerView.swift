@@ -56,8 +56,7 @@ struct LCContainerView : View {
                         TextField("lc.container.containerName".loc, text: $typingContainerName)
                             .multilineTextAlignment(.trailing)
                             .onSubmit {
-                                container.name = typingContainerName
-                                saveContainer()
+                                renameContainer()
                             }
                     }
                     HStack {
@@ -251,6 +250,73 @@ struct LCContainerView : View {
             return
         }
         
+        delegate.saveContainer(container: container)
+    }
+
+    // duo v22: renaming a container renames its folder too (GC-style: the
+    // name in the UI and the folder on disk are the same thing). Everything
+    // that keys off the folder name is updated here, in one place:
+    // - the folder itself on disk (FileManager.moveItem)
+    // - the app's persisted container list + LCContainerInfo.plist, through
+    //   delegate.saveContainer
+    // - the default-container pointer, through delegate.setDefaultContainer
+    //   when this container is the default (appInfo.dataUUID holds a folder
+    //   name)
+    // - SharedModel.appDataFolderNames, the in-memory list of data folders
+    //   (it is rebuilt from disk at launch, this keeps the running session
+    //   consistent)
+    // - the keychain "alis" tag on items the guest added under the old name
+    //   (best effort, see LCUtils.retagAppKeychainItems)
+    // The selected-container pointer needs no work: it is the same object.
+    // External (bookmarked) containers keep the old display-name-only
+    // rename: their folder lives outside LC's data dir and is not ours to
+    // move.
+    func renameContainer() {
+        let typed = typingContainerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty, typed != container.name else {
+            typingContainerName = container.name
+            return
+        }
+        if let usingLC = LCSharedUtils.getContainerUsingLCScheme(withFolderName: container.folderName) {
+            errorInfo = "lc.container.inUseBy %@".localizeWithFormat(usingLC)
+            errorShow = true
+            typingContainerName = container.name
+            return
+        }
+        if container.storageBookMark != nil {
+            container.name = typed
+            delegate.saveContainer(container: container)
+            return
+        }
+
+        let oldFolder = container.folderName
+        let wasDefault = uiDefaultDataFolder == oldFolder
+        let newFolder = LCContainer.uniqueFolderName(base: LCContainer.sanitizedFolderBase(typed), isShared: container.isShared, excluding: oldFolder)
+        if newFolder != oldFolder {
+            let fm = FileManager.default
+            let oldURL = container.containerURL
+            let newURL = oldURL.deletingLastPathComponent().appendingPathComponent(newFolder)
+            do {
+                if fm.fileExists(atPath: oldURL.path) {
+                    try fm.moveItem(at: oldURL, to: newURL)
+                }
+            } catch {
+                errorInfo = error.localizedDescription
+                errorShow = true
+                typingContainerName = container.name
+                return
+            }
+            if let idx = sharedModel.appDataFolderNames.firstIndex(of: oldFolder) {
+                sharedModel.appDataFolderNames[idx] = newFolder
+            }
+            LCUtils.retagAppKeychainItems(from: oldFolder, to: newFolder)
+            container.folderName = newFolder
+        }
+        container.name = newFolder
+        typingContainerName = newFolder
+        if wasDefault {
+            delegate.setDefaultContainer(container: container)
+        }
         delegate.saveContainer(container: container)
     }
     

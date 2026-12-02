@@ -228,7 +228,10 @@ class LCAppModel: ObservableObject, Hashable {
         }
         
         if uiContainers.isEmpty {
-            let newName = NSUUID().uuidString
+            // duo v22: the auto-created default container is named after the
+            // app (GC-style) instead of a bare UUID
+            let base = LCContainer.sanitizedFolderBase(appInfo.displayName() ?? appInfo.bundleIdentifier() ?? "App")
+            let newName = LCContainer.uniqueFolderName(base: base, isShared: uiIsShared)
             let newContainer = LCContainer(folderName: newName, name: newName, isShared: uiIsShared)
             uiContainers.append(newContainer)
             if uiSelectedContainer == nil {

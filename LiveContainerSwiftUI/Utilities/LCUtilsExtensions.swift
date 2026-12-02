@@ -180,6 +180,26 @@ extension LCUtils {
           }
         }
     }
+
+    // duo v22: when a container folder is renamed, re-tag the keychain items
+    // that carry the old folder name in their "alis" attribute (the guest's
+    // SecItem hook stamps it on add "for keychain deletion in LCUI"), so a
+    // later cleanup by the new name still finds them. Best effort: the guest
+    // finds its items by access group, never by this tag, so a failure here
+    // loses nothing but cleanup precision.
+    public static func retagAppKeychainItems(from oldLabel: String, to newLabel: String) {
+        [kSecClassGenericPassword, kSecClassInternetPassword, kSecClassCertificate, kSecClassKey, kSecClassIdentity].forEach {
+          let status = SecItemUpdate([
+            kSecClass as String: $0,
+            "alis": oldLabel,
+          ] as CFDictionary, [
+            "alis": newLabel,
+          ] as CFDictionary)
+          if status != errSecSuccess && status != errSecItemNotFound {
+              NSLog("[LC] Failed to retag keychain items: \(status)")
+          }
+        }
+    }
     
     public static func forEachInstalledLC(isFree: Bool, block: (String, inout Bool) -> Void) {
         for scheme in LCSharedUtils.lcUrlSchemes() {

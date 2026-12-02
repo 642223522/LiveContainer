@@ -485,10 +485,15 @@ struct LCAppSettingsView: View {
     }
 
     func createFolder() async {
-        let newName = NSUUID().uuidString
-        guard let displayName = await renameFolderInput.open(initVal: newName), displayName != "" else {
+        // duo v22: the folder itself takes the name (GC-style), so what the
+        // container list shows is what Files shows. The input starts from the
+        // app's name; whatever name is confirmed becomes the folder name.
+        let suggested = LCContainer.uniqueFolderName(base: LCContainer.sanitizedFolderBase(model.displayName), isShared: model.uiIsShared)
+        guard let typedName = await renameFolderInput.open(initVal: suggested), typedName != "" else {
             return
         }
+        let newName = LCContainer.uniqueFolderName(base: LCContainer.sanitizedFolderBase(typedName), isShared: model.uiIsShared)
+        let displayName = newName
         let fm = FileManager()
         let dest : URL
         if model.uiIsShared {
