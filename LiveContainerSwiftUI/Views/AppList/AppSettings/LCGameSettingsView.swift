@@ -327,6 +327,89 @@ struct LCGameSettingsView: View {
         }
         .navigationTitle("lc.gameSettings.title".loc)
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            refresh()
+        }
+        .alert("lc.common.error".loc, isPresented: $errorShow) {
+        } message: {
+            Text(errorInfo)
+        }
+        .alert("lc.common.success".loc, isPresented: $successShow) {
+        } message: {
+            Text(successInfo)
+        }
+        .alert("lc.save.import".loc, isPresented: $saveImportConfirm.show) {
+            Button {
+                saveImportConfirm.close(result: true)
+            } label: {
+                Text("lc.save.import".loc)
+            }
+            Button("lc.common.cancel".loc, role: .cancel) {
+                saveImportConfirm.close(result: false)
+            }
+        } message: {
+            Text("lc.save.importConfirmMessage".loc)
+        }
+        .alert("lc.cheats.importOverwriteTitle".loc, isPresented: $cheatOverwriteConfirm.show) {
+            Button {
+                cheatOverwriteConfirm.close(result: true)
+            } label: {
+                Text("lc.cheats.replace".loc)
+            }
+            Button("lc.common.cancel".loc, role: .cancel) {
+                cheatOverwriteConfirm.close(result: false)
+            }
+        } message: {
+            Text(cheatOverwriteMessage)
+        }
+        .alert("lc.mods.importOverwriteTitle".loc, isPresented: $modOverwriteConfirm.show) {
+            Button {
+                modOverwriteConfirm.close(result: true)
+            } label: {
+                Text("lc.mods.replace".loc)
+            }
+            Button("lc.common.cancel".loc, role: .cancel) {
+                modOverwriteConfirm.close(result: false)
+            }
+        } message: {
+            Text(modOverwriteMessage)
+        }
+        .alert("lc.cheats.deleteConfirmTitle".loc, isPresented: $cheatDeleteConfirm.show) {
+            Button(role: .destructive) {
+                cheatDeleteConfirm.close(result: true)
+            } label: {
+                Text("lc.common.delete".loc)
+            }
+            Button("lc.common.cancel".loc, role: .cancel) {
+                cheatDeleteConfirm.close(result: false)
+            }
+        } message: {
+            Text("lc.cheats.deleteConfirmMessage %@".localizeWithFormat(pendingDeleteCheat?.url.lastPathComponent ?? ""))
+        }
+        .alert("lc.mods.deleteConfirmTitle".loc, isPresented: $modDeleteConfirm.show) {
+            Button(role: .destructive) {
+                modDeleteConfirm.close(result: true)
+            } label: {
+                Text("lc.common.delete".loc)
+            }
+            Button("lc.common.cancel".loc, role: .cancel) {
+                modDeleteConfirm.close(result: false)
+            }
+        } message: {
+            Text("lc.mods.deleteConfirmMessage %@".localizeWithFormat(pendingDeleteMod?.displayName ?? ""))
+        }
+        .alert("lc.gameSettings.resetConfirmTitle".loc, isPresented: $resetConfirm.show) {
+            Button(role: .destructive) {
+                resetConfirm.close(result: true)
+            } label: {
+                Text("lc.gameSettings.restoreDefault".loc)
+            }
+            Button("lc.common.cancel".loc, role: .cancel) {
+                resetConfirm.close(result: false)
+            }
+        } message: {
+            Text("lc.gameSettings.resetDescription".loc)
+        }
     }
 
     private var cheatOverwriteMessage: String {
