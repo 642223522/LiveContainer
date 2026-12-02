@@ -345,6 +345,8 @@ struct LCHomeView: View, LCAppModelDelegate {
     @State private var pendingUninstall: LCAppModel?
 
     @State private var selectedApp: LCAppModel?
+    // duo v22: app whose game settings (file tools) sheet is open
+    @State private var gameSettingsApp: LCAppModel?
 
     // desktop slot arrangement (fixed slots, gaps allowed, paged horizontally)
     @State private var arrangedItems: [LCDesktopItem] = []
@@ -553,6 +555,13 @@ struct LCHomeView: View, LCAppModelDelegate {
         .sheet(item: $selectedApp) { app in
             NavigationView {
                 LCAppSettingsView(model: app)
+            }
+            .navigationViewStyle(StackNavigationViewStyle())
+        }
+        // duo v22: game settings sheet, same presentation as app settings
+        .sheet(item: $gameSettingsApp) { app in
+            NavigationView {
+                LCGameSettingsView(model: app)
             }
             .navigationViewStyle(StackNavigationViewStyle())
         }
@@ -922,6 +931,13 @@ struct LCHomeView: View, LCAppModelDelegate {
                                     selectedApp = app
                                 } label: {
                                     Label("lc.tabView.settings".loc, systemImage: "gear")
+                                }
+                                // duo v22: game settings (data pack / saves / mods /
+                                // cheats file tools), right below Settings
+                                Button {
+                                    gameSettingsApp = app
+                                } label: {
+                                    Label("lc.gameSettings.title".loc, systemImage: "gamecontroller")
                                 }
                                 if !app.uiIsShared {
                                     Button(role: .destructive) {
