@@ -410,10 +410,10 @@ struct LCGameSettingsView: View {
         } message: {
             Text("lc.gameSettings.resetDescription".loc)
         }
-        .fileImporter(isPresented: $showDatapackPicker, allowedContentTypes: [.item, .folder]) { result in
+        .fileImporter(isPresented: $showDatapackPicker, allowedContentTypes: [.item, .folder], allowsMultipleSelection: false) { result in
             Task { await importDatapack(result: result) }
         }
-        .fileImporter(isPresented: $showSavePicker, allowedContentTypes: [.folder]) { result in
+        .fileImporter(isPresented: $showSavePicker, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
             Task { await importSave(result: result) }
         }
         .fileImporter(isPresented: $showModPicker, allowedContentTypes: [.folder], allowsMultipleSelection: true) { result in
