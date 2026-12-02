@@ -410,6 +410,18 @@ struct LCGameSettingsView: View {
         } message: {
             Text("lc.gameSettings.resetDescription".loc)
         }
+        .fileImporter(isPresented: $showDatapackPicker, allowedContentTypes: [.item, .folder]) { result in
+            Task { await importDatapack(result: result) }
+        }
+        .fileImporter(isPresented: $showSavePicker, allowedContentTypes: [.folder]) { result in
+            Task { await importSave(result: result) }
+        }
+        .fileImporter(isPresented: $showModPicker, allowedContentTypes: [.folder], allowsMultipleSelection: true) { result in
+            Task { await importMods(result: result) }
+        }
+        .fileImporter(isPresented: $showCheatPicker, allowedContentTypes: [.text, .data], allowsMultipleSelection: true) { result in
+            Task { await importCheats(result: result) }
+        }
     }
 
     private var cheatOverwriteMessage: String {
