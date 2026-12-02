@@ -410,6 +410,9 @@ struct LCGameSettingsView: View {
         } message: {
             Text("lc.gameSettings.resetDescription".loc)
         }
+        .fileImporter(isPresented: $showSavePicker, allowedContentTypes: [.folder]) { result in
+            print(result)
+        }
     }
 
     private var cheatOverwriteMessage: String {
@@ -697,9 +700,6 @@ struct LCGameSettingsView: View {
             Text("lc.datapack.section".loc)
         } footer: {
             Text("lc.datapack.note".loc)
-        }
-        .fileImporter(isPresented: $showDatapackPicker, allowedContentTypes: [.item, .folder]) { result in
-            Task { await importDatapack(result: result) }
         }
     }
 
