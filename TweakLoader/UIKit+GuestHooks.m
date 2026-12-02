@@ -777,3 +777,313 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
     }
 }
 @end
+
+// MARK: - Duo v20: resident dock for main-process (classic mode) guests
+// In classic mode the guest app owns the whole process UI, so LiveContainer's
+// multitask dock (SwiftUI, host side) does not exist here. This is a small
+// UIKit replica drawn from TweakLoader's guest layer, following the overlay
+// pattern proven by QuickBar: its own UIWindow above the guest, a real root
+// view controller, and hit-test passthrough so only the dock itself takes
+// touches. Buttons are genuine UIButtons with target-action (v18's button
+// synthesized taps from a pan gesture recognizer and taps never fired).
+// The return button uses LC's own guest-side switch primitive, the exact
+// same two lines the builtin-SideStore open flow above uses:
+//   selected = "ui" + [LCSharedUtils launchToGuestAppWithClassicMode:0]
+// Only installed for main-process guests: multitask guests live in
+// LiveProcess and already have the host dock; the builtin SideStore is
+// excluded as well. The gamepad slot in the expanded column is an empty
+// spacer: the gamepad page is host-side SwiftUI and cannot be opened from
+// the guest layer, so its position is reserved but it has no function here.
+
+static NSString *const LCDuoDockEdgeKey = @"LCDuoDockEdge";
+static NSString *const LCDuoDockYRatioKey = @"LCDuoDockYRatio";
+static const CGFloat LCDuoDockTabWidth = 30.0;
+static const CGFloat LCDuoDockTabHeight = 68.0;
+static const CGFloat LCDuoDockColumnWidth = 46.0;
+static const CGFloat LCDuoDockButtonSize = 34.0;
+static const CGFloat LCDuoDockSpacing = 8.0;
+static const CGFloat LCDuoDockPadding = 6.0;
+
+@interface LCDuoDockWindow : UIWindow
+@end
+
+@implementation LCDuoDockWindow
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    // Touches that land on the transparent root view pass through to the
+    // guest app underneath; only the dock's own controls keep their touches.
+    if (hit == self.rootViewController.view) {
+        return nil;
+    }
+    return hit;
+}
+@end
+
+@interface LCDuoDockRootViewController : UIViewController
+@property (nonatomic, copy) void (^lcduo_layoutBlock)(void);
+@end
+
+@implementation LCDuoDockRootViewController
+- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    __weak typeof(self) weakSelf = self;
+    [coordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+        if (weakSelf.lcduo_layoutBlock) {
+            weakSelf.lcduo_layoutBlock();
+        }
+    }];
+}
+@end
+
+@interface LCDuoDockController : NSObject
+@property (nonatomic, strong) LCDuoDockWindow *window;
+@property (nonatomic, strong) UIView *containerView;
+@property (nonatomic, assign) BOOL installed;
+@property (nonatomic, assign) BOOL expanded;
+@property (nonatomic, assign) BOOL onLeftEdge;
+@property (nonatomic, assign) CGFloat yRatio;
+@property (nonatomic, assign) CGFloat dragDistance;
+@property (nonatomic, assign) CGPoint dragStartCenter;
++ (instancetype)sharedController;
+- (void)tryInstall;
+@end
+
+@implementation LCDuoDockController
+
++ (instancetype)sharedController {
+    static LCDuoDockController *controller = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        controller = [[LCDuoDockController alloc] init];
+    });
+    return controller;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults;
+        _onLeftEdge = [[defaults objectForKey:LCDuoDockEdgeKey] boolValue];
+        NSNumber *yRatio = [defaults objectForKey:LCDuoDockYRatioKey];
+        _yRatio = (yRatio && yRatio.doubleValue > 0.0 && yRatio.doubleValue < 1.0) ? yRatio.doubleValue : 0.5;
+    }
+    return self;
+}
+
+- (void)sceneDidActivate:(NSNotification *)notification {
+    [self tryInstall];
+}
+
+- (void)tryInstall {
+    if (self.installed) {
+        return;
+    }
+    UIWindowScene *targetScene = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) {
+            continue;
+        }
+        if (scene.activationState == UISceneActivationStateForegroundActive) {
+            targetScene = (UIWindowScene *)scene;
+            break;
+        }
+        if (!targetScene && scene.activationState == UISceneActivationStateForegroundInactive) {
+            targetScene = (UIWindowScene *)scene;
+        }
+    }
+    if (!targetScene) {
+        return;
+    }
+
+    UIView *containerView = [[UIView alloc] initWithFrame:CGRectZero];
+    containerView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+    containerView.layer.cornerRadius = 16.0;
+    containerView.clipsToBounds = YES;
+    self.containerView = containerView;
+
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
+    pan.cancelsTouchesInView = NO;
+    [containerView addGestureRecognizer:pan];
+
+    LCDuoDockRootViewController *rootViewController = [[LCDuoDockRootViewController alloc] init];
+    rootViewController.view.backgroundColor = UIColor.clearColor;
+    __weak typeof(self) weakSelf = self;
+    rootViewController.lcduo_layoutBlock = ^{
+        [weakSelf layoutDock];
+    };
+    [rootViewController.view addSubview:containerView];
+
+    LCDuoDockWindow *window = [[LCDuoDockWindow alloc] initWithWindowScene:targetScene];
+    window.frame = targetScene.coordinateSpace.bounds;
+    window.windowLevel = UIWindowLevelAlert - 1.0;
+    window.backgroundColor = UIColor.clearColor;
+    window.rootViewController = rootViewController;
+    window.hidden = NO;
+    self.window = window;
+    self.installed = YES;
+    [self rebuildContent];
+    [self layoutDock];
+}
+
+- (UIButton *)makeDiscButtonWithSymbol:(NSString *)symbolName action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+    button.frame = CGRectMake(0, 0, LCDuoDockButtonSize, LCDuoDockButtonSize);
+    button.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.45];
+    button.layer.cornerRadius = LCDuoDockButtonSize / 2.0;
+    button.layer.borderWidth = 1.0;
+    button.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.25].CGColor;
+    button.clipsToBounds = YES;
+    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:14.0 weight:UIImageSymbolWeightSemibold];
+    [button setImage:[UIImage systemImageNamed:symbolName withConfiguration:config] forState:UIControlStateNormal];
+    button.tintColor = UIColor.whiteColor;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
+- (void)rebuildContent {
+    for (UIView *subview in [self.containerView.subviews copy]) {
+        [subview removeFromSuperview];
+    }
+    if (!self.expanded) {
+        UIButton *tab = [UIButton buttonWithType:UIButtonTypeCustom];
+        tab.frame = CGRectMake(0, 0, LCDuoDockTabWidth, LCDuoDockTabHeight);
+        UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:13.0 weight:UIImageSymbolWeightBold];
+        NSString *chevron = self.onLeftEdge ? @"chevron.right" : @"chevron.left";
+        [tab setImage:[UIImage systemImageNamed:chevron withConfiguration:config] forState:UIControlStateNormal];
+        tab.tintColor = UIColor.whiteColor;
+        [tab addTarget:self action:@selector(toggleExpanded) forControlEvents:UIControlEventTouchUpInside];
+        [self.containerView addSubview:tab];
+        self.containerView.layer.cornerRadius = 15.0;
+        self.containerView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.5];
+    } else {
+        CGFloat y = LCDuoDockPadding;
+        UIButton *collapseButton = [self makeDiscButtonWithSymbol:@"chevron.down" action:@selector(toggleExpanded)];
+        collapseButton.frame = CGRectMake(LCDuoDockPadding, y, LCDuoDockButtonSize, LCDuoDockButtonSize);
+        [self.containerView addSubview:collapseButton];
+        y += LCDuoDockButtonSize + LCDuoDockSpacing;
+
+        UIButton *homeButton = [self makeDiscButtonWithSymbol:@"house" action:@selector(returnToLiveContainer)];
+        homeButton.frame = CGRectMake(LCDuoDockPadding, y, LCDuoDockButtonSize, LCDuoDockButtonSize);
+        [self.containerView addSubview:homeButton];
+        y += LCDuoDockButtonSize + LCDuoDockSpacing;
+
+        // Reserved slot where the gamepad button sits in the host dock.
+        // The gamepad page is host-side SwiftUI and cannot be presented
+        // from the guest layer, so this stays an empty spacer.
+        UIView *gamepadSlot = [[UIView alloc] initWithFrame:CGRectMake(LCDuoDockPadding, y, LCDuoDockButtonSize, LCDuoDockButtonSize)];
+        [self.containerView addSubview:gamepadSlot];
+
+        self.containerView.layer.cornerRadius = 20.0;
+        self.containerView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.68];
+    }
+    [self layoutDock];
+}
+
+- (void)layoutDock {
+    if (!self.installed || !self.window || !self.containerView) {
+        return;
+    }
+    CGSize size = self.window.bounds.size;
+    if (size.width <= 0 || size.height <= 0) {
+        return;
+    }
+    CGFloat width = self.expanded ? LCDuoDockColumnWidth : LCDuoDockTabWidth;
+    CGFloat height = self.expanded
+        ? (LCDuoDockPadding * 2 + LCDuoDockButtonSize * 3 + LCDuoDockSpacing * 2)
+        : LCDuoDockTabHeight;
+    CGFloat x = self.onLeftEdge ? 0.0 : (size.width - width);
+    CGFloat centerY = self.yRatio * size.height;
+    CGFloat minY = height / 2.0 + 30.0;
+    CGFloat maxY = size.height - height / 2.0 - 30.0;
+    if (maxY < minY) {
+        centerY = size.height / 2.0;
+    } else {
+        centerY = MIN(MAX(centerY, minY), maxY);
+    }
+    self.containerView.bounds = CGRectMake(0, 0, width, height);
+    self.containerView.center = CGPointMake(x + width / 2.0, centerY);
+}
+
+- (void)toggleExpanded {
+    if (self.dragDistance > 8.0) {
+        self.dragDistance = 0;
+        return;
+    }
+    self.expanded = !self.expanded;
+    [self rebuildContent];
+}
+
+- (void)returnToLiveContainer {
+    if (self.dragDistance > 8.0) {
+        self.dragDistance = 0;
+        return;
+    }
+    [NSUserDefaults.lcUserDefaults setObject:@"ui" forKey:@"selected"];
+    [NSClassFromString(@"LCSharedUtils") launchToGuestAppWithClassicMode:0];
+}
+
+- (void)handlePan:(UIPanGestureRecognizer *)recognizer {
+    if (!self.window || !self.containerView) {
+        return;
+    }
+    switch (recognizer.state) {
+        case UIGestureRecognizerStateBegan: {
+            self.dragStartCenter = self.containerView.center;
+            self.dragDistance = 0;
+            break;
+        }
+        case UIGestureRecognizerStateChanged: {
+            CGPoint translation = [recognizer translationInView:self.window];
+            self.dragDistance = hypot(translation.x, translation.y);
+            CGPoint center = CGPointMake(self.dragStartCenter.x + translation.x, self.dragStartCenter.y + translation.y);
+            CGSize size = self.window.bounds.size;
+            CGFloat halfW = self.containerView.bounds.size.width / 2.0;
+            CGFloat halfH = self.containerView.bounds.size.height / 2.0;
+            center.x = MIN(MAX(center.x, halfW), size.width - halfW);
+            center.y = MIN(MAX(center.y, halfH), size.height - halfH);
+            self.containerView.center = center;
+            break;
+        }
+        case UIGestureRecognizerStateEnded:
+        case UIGestureRecognizerStateCancelled: {
+            if (self.dragDistance < 8.0) {
+                [self layoutDock];
+                return;
+            }
+            CGSize size = self.window.bounds.size;
+            self.onLeftEdge = self.containerView.center.x < size.width / 2.0;
+            if (size.height > 0) {
+                self.yRatio = self.containerView.center.y / size.height;
+            }
+            NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults;
+            [defaults setObject:@(self.onLeftEdge) forKey:LCDuoDockEdgeKey];
+            [defaults setObject:@(self.yRatio) forKey:LCDuoDockYRatioKey];
+            [defaults synchronize];
+            [UIView animateWithDuration:0.2 animations:^{
+                [self layoutDock];
+            }];
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+@end
+
+__attribute__((constructor))
+static void LCDuoDockInit(void) {
+    if (!NSUserDefaults.lcGuestAppId) return;
+    if (NSUserDefaults.isLiveProcess) return;
+    if (NSUserDefaults.isSideStore) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        LCDuoDockController *controller = [LCDuoDockController sharedController];
+        [NSNotificationCenter.defaultCenter addObserver:controller selector:@selector(sceneDidActivate:) name:UISceneDidActivateNotification object:nil];
+        [controller tryInstall];
+        for (NSNumber *delay in @[@0.5, @1.5, @3.0, @6.0]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [controller tryInstall];
+            });
+        }
+    });
+}

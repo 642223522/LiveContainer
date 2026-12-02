@@ -6,11 +6,6 @@ brew install ldid
 # move lc to working folder
 mv "$archive_path.xcarchive/Products/Applications" Payload
 
-# duo v19: bundle QuickBar.dylib (overlay taken from BBB's build at the user's
-# request); TweakLoader dlopens it from Frameworks at guest launch
-cp ./.github/sidelc/QuickBar.dylib ./Payload/LiveContainer.app/Frameworks/QuickBar.dylib
-ldid -S"" ./Payload/LiveContainer.app/Frameworks/QuickBar.dylib
-
 # temporarily move sidestore support framrwork to tmp before zip
 mkdir tmp
 mv Payload/LiveContainer.app/Frameworks/SideStoreSupport.framework ./tmp
@@ -45,17 +40,19 @@ mv ./tmp/SideStoreSupport.framework Payload/LiveContainer.app/Frameworks
 /usr/libexec/PlistBuddy -c "Add :PreferenceSpecifiers:3:DefaultValue bool false" ./Payload/LiveContainer.app/Settings.bundle/Root.plist
 
 # download SideStore
-# duo v16: use GameCase's self-built SideStore (release gc-sidestore on this fork,
-# extracted from the GameCase combined IPA) instead of the LC nightly build,
-# so refreshes done by the bundled SideStore keep the increased-memory entitlement.
+# duo v20: bundle our own zh-hans SideStore build (release zh-sidestore on this
+# fork — the user's localized, sources-removed fork build with the launch-time
+# source remnants fixed) instead of GameCase's build.
 cd tmp
-wget https://github.com/642223522/LiveContainer/releases/download/gc-sidestore/GCSideStore.ipa
-unzip GCSideStore.ipa
+wget https://github.com/642223522/LiveContainer/releases/download/zh-sidestore/ZHSideStore.ipa
+unzip ZHSideStore.ipa
 cd ..
 
 # SideStore
 mv ./tmp/Payload/SideStore.app ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework
-# GC's SideStore binary is already dylibified; only dylibify when it is still a plain executable
+# The bundled build is a standard SideStore.app whose binary is a plain
+# executable; dylibify it. The check stays as a guard in case a pre-dylibified
+# binary is ever bundled again.
 if otool -hv ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore | grep -q DYLIB; then
   echo "SideStore binary already dylibified, skipping dylibify"
 else

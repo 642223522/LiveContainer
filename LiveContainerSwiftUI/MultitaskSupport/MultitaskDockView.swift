@@ -162,7 +162,9 @@ class AppInfoProvider {
         
         // MARK: - Ratios & Factors
         static let iconToWidthRatio: CGFloat = 0.75
-        static let collapsedButtonToWidthRatio: CGFloat = 0.7
+        // duo v20: control buttons slightly smaller so the expanded column
+        // fits four system buttons (collapse / minimize / return / gamepad)
+        static let collapsedButtonToWidthRatio: CGFloat = 0.62
         static let maxHeightRatioOfAvailableArea: CGFloat = 0.85
         
         // MARK: - Animation & Interaction
@@ -249,9 +251,11 @@ class AppInfoProvider {
     }
 
     private func expandedDockBaseHeight(for width: CGFloat, buttonSize: CGFloat) -> CGFloat {
-        let spacingCount = max(self.apps.count + 1, 0)
+        // duo v20: the expanded column now holds four system buttons
+        // (collapse, minimize-all, return-to-LC, gamepad) above the app icons
+        let spacingCount = max(self.apps.count + 3, 0)
         let totalSpacingHeight = CGFloat(spacingCount) * Constants.dockContentSpacing
-        return Constants.dockVerticalPadding + buttonSize * 2 + totalSpacingHeight
+        return Constants.dockVerticalPadding + buttonSize * 4 + totalSpacingHeight
     }
 
     private func expandedDockHeight(for width: CGFloat, iconSize: CGFloat) -> CGFloat {
@@ -445,9 +449,10 @@ class AppInfoProvider {
         DispatchQueue.main.async {
             self.apps.removeAll { $0.appUUID == appUUID }
             
-            if self.apps.isEmpty {
-                self.hideDock()
-            } else if self.isVisible {
+            // duo v20: the dock stays resident — it no longer disappears when
+            // the last multitask app closes, it just shrinks back to the
+            // system buttons. (Collapsing / hiding to the side still works.)
+            if self.isVisible {
                 self.updateDockFrame()
             }
         }
@@ -854,6 +859,15 @@ public struct MultitaskDockSwiftView: View {
                                 dockManager.minimizeAllWindows()
                             }
 
+                        // duo v20: return-to-LC button, between the built-in
+                        // buttons and the gamepad button. In multitask mode
+                        // "back to LiveContainer" = minimize every guest
+                        // window so the LC home is in front again.
+                        ReturnHomeButtonView()
+                            .onTapGesture {
+                                dockManager.minimizeAllWindows()
+                            }
+
                         GamepadButtonView()
                             .onTapGesture {
                                 showGamepadPage = true
@@ -1058,6 +1072,26 @@ struct MinimizeAllButtonView: View {
                 .frame(width: dockManager.adaptiveButtonSize, height: dockManager.adaptiveButtonSize)
 
             Image(systemName: "rectangle.stack.badge.minus")
+                .foregroundColor(.white)
+                .font(.system(size: dockManager.adaptiveButtonSize * 0.38, weight: .semibold))
+        }
+    }
+}
+
+// MARK: - Return To LiveContainer Button View (duo v20)
+@available(iOS 16.0, *)
+struct ReturnHomeButtonView: View {
+    @EnvironmentObject var dockManager: MultitaskDockManager
+
+    var body: some View {
+        ZStack {
+            // duo v20: same dark-disc treatment as the other dock buttons
+            Circle()
+                .fill(Color.black.opacity(0.45))
+                .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 1))
+                .frame(width: dockManager.adaptiveButtonSize, height: dockManager.adaptiveButtonSize)
+
+            Image(systemName: "house")
                 .foregroundColor(.white)
                 .font(.system(size: dockManager.adaptiveButtonSize * 0.38, weight: .semibold))
         }
