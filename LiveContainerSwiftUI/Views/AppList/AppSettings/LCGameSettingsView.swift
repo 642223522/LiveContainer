@@ -281,7 +281,49 @@ struct LCGameSettingsView: View {
 
     var body: some View {
         Form {
-            Text("stub")
+            if container == nil {
+                Section {
+                    Text("lc.gameSettings.noContainerHint".loc)
+                        .foregroundStyle(.gray)
+                }
+            } else if let root {
+                Section {
+                    HStack {
+                        Text("lc.gameSettings.container".loc)
+                        Spacer()
+                        Text(container?.name ?? "")
+                            .foregroundStyle(.gray)
+                    }
+                    if gameRoots.count > 1 {
+                        Picker("lc.gameSettings.game".loc, selection: $selectedGameID) {
+                            ForEach(gameRoots) { gameRoot in
+                                Text(gameRoot.title).tag(gameRoot.id)
+                            }
+                        }
+                        .onChange(of: selectedGameID) { _ in
+                            refresh()
+                        }
+                    }
+                } footer: {
+                    Text("lc.gameSettings.appliesNextLaunch".loc)
+                }
+
+                datapackSection(root)
+                saveSection(root)
+                modsSection(root)
+                cheatsSection(root)
+
+                Section {
+                    Button(role: .destructive) {
+                        Task { await resetDefaults(root: root) }
+                    } label: {
+                        Text("lc.gameSettings.resetDefaults".loc)
+                    }
+                    .disabled(isWorking)
+                } footer: {
+                    Text("lc.gameSettings.resetDescription".loc)
+                }
+            }
         }
         .navigationTitle("lc.gameSettings.title".loc)
         .navigationBarTitleDisplayMode(.inline)
