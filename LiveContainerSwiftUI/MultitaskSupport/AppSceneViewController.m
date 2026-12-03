@@ -82,12 +82,33 @@
         if (!isSharedApp) {
             NSURL *dataURL = [docURL URLByAppendingPathComponent:[NSString stringWithFormat:@"Data/Application/%@", dataUUID]];
             NSURL *tweaksURL = [docURL URLByAppendingPathComponent:@"Tweaks"];
-            [bookmarks addObject:[bundle.bundleURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0]];
-            NSData* containerBookmark = [dataURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0];
-            if(containerBookmark) {
-                [bookmarks addObject:containerBookmark];
+            if (bundle) {
+                NSData* bundleBookmark = [bundle.bundleURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0];
+                if(bundleBookmark) {
+                    [bookmarks addObject:bundleBookmark];
+                }
+                NSData* containerBookmark = [dataURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0];
+                if(containerBookmark) {
+                    [bookmarks addObject:containerBookmark];
+                }
+            } else if ([bundleId isEqualToString:@"builtinStikDebug"] || [bundleId isEqualToString:@"builtinSideStore"]) {
+                // duo v23.1: builtin guests live in the app bundle, so there is
+                // no app bundle/container under Documents to bookmark. Bookmark
+                // their data home (Documents/<Name>) instead so LiveProcess can
+                // access it; the guest bootstrap picks the resolved path up via
+                // specified<Name>ContainerPath.
+                NSString *homeName = [bundleId isEqualToString:@"builtinStikDebug"] ? @"StikDebug" : @"SideStore";
+                NSURL *homeURL = [docURL URLByAppendingPathComponent:homeName];
+                [NSFileManager.defaultManager createDirectoryAtURL:homeURL withIntermediateDirectories:YES attributes:nil error:nil];
+                NSData* homeBookmark = [homeURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0];
+                if(homeBookmark) {
+                    [bookmarks addObject:homeBookmark];
+                }
             }
-            [bookmarks addObject:[tweaksURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0]];
+            NSData* tweaksBookmark = [tweaksURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0];
+            if(tweaksBookmark) {
+                [bookmarks addObject:tweaksBookmark];
+            }
         }
     }
     item.userInfo = userInfo;

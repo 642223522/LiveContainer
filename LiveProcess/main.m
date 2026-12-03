@@ -98,6 +98,15 @@ int LiveProcessMain(int argc, char *argv[]) {
         LiveProcessSideStoreHandler.shared.connection = connection;
         
     }
+    
+    // duo v23.1: mirror the builtinSideStore handling above -- the guest
+    // bootstrap reads specifiedStikDebugContainerPath to locate the builtin
+    // StikDebug data home when running in LiveProcess.
+    if ([appInfo[@"selected"] isEqualToString:@"builtinStikDebug"]) {
+        if(access && bookmarkedUrls.count > 0) {
+            [lcUserDefaults setObject:bookmarkedUrls.firstObject.path forKey:@"specifiedStikDebugContainerPath"];
+        }
+    }
 
     
     return LiveContainerMain(argc, argv);

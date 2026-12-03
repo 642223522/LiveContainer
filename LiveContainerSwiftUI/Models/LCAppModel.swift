@@ -345,7 +345,13 @@ class LCAppModel: ObservableObject, Hashable {
         if let urlStr {
             UserDefaults.standard.setValue(urlStr, forKey: "launchAppUrlScheme")
         }
-        UserDefaults.standard.set(uiSelectedContainer?.folderName, forKey: "selectedContainer")
+        // duo v23.1: builtin guests (SideStore/StikDebug) only have a synthetic
+        // container whose folderName never equals appInfo.dataUUID, so
+        // uiSelectedContainer stays nil for them and the multitask launch path
+        // then crashed on a nil selectedContainer. Fall back to the app's
+        // default data folder -- the same fallback the guest-side bootstrap
+        // applies when selectedContainer is missing.
+        UserDefaults.standard.set(uiSelectedContainer?.folderName ?? appInfo.dataUUID, forKey: "selectedContainer")
         
         var jitNeeded = appInfo.isJITNeeded || appInfo.is32bit
         if let forceJIT {
