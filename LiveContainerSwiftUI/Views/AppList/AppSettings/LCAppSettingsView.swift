@@ -11,17 +11,6 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct LCAppSettingsView: View {
-    @State private var documentPickerCoordinator = DocumentPickerCoordinator()
-
-    private class DocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate {
-        var onDocumentPicked: ((URL) -> Void)?
-
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            guard let url = urls.first else { return }
-            onDocumentPicked?(url)
-        }
-    }
-    
     private var appInfo : LCAppInfo
     
     @ObservedObject private var model : LCAppModel
@@ -33,6 +22,7 @@ struct LCAppSettingsView: View {
     @StateObject private var signUnsignedAlert = YesNoHelper()
     @StateObject private var addExternalNonLocalContainerWarningAlert = YesNoHelper()
     @State var choosingStorage = false
+    @State var choosingJITScript = false
     
     @State private var errorShow = false
     @State private var errorInfo = ""
@@ -175,25 +165,12 @@ struct LCAppSettingsView: View {
                                 .foregroundColor(.gray)
                         }
                         Button(action: {
-                            // This will trigger the file picker
-                            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.javaScript], asCopy: true)
-                            picker.allowsMultipleSelection = false
-                            documentPickerCoordinator.onDocumentPicked = { url in
-                                do {
-                                    let data = try Data(contentsOf: url)
-                                    // Store the Base64-encoded string of the file content
-                                    model.jitLaunchScriptJs = data.base64EncodedString()
-                                } catch {
-                                    errorInfo = "Failed to read file: \(error.localizedDescription)"
-                                    errorShow = true
-                                }
-                            }
-                            picker.delegate = documentPickerCoordinator
-
-                            if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-                               let rootViewController = windowScene.windows.first?.rootViewController {
-                                rootViewController.present(picker, animated: true)
-                            }
+                            // duo v23.3: was a UIKit document picker presented from
+                            // the window's rootViewController, which silently fails
+                            // while this page is shown as a SwiftUI sheet (the root
+                            // VC is already presenting the sheet). Use the SwiftUI
+                            // fileImporter below instead, like the storage picker.
+                            choosingJITScript = true
                         }) {
                             Text("lc.common.select".loc)
                         }
@@ -481,6 +458,27 @@ struct LCAppSettingsView: View {
         }
         .fileImporter(isPresented: $choosingStorage, allowedContentTypes: [.folder]) { result in
             Task { await importDataStorage(result: result) }
+        }
+        .fileImporter(isPresented: $choosingJITScript, allowedContentTypes: [.javaScript], allowsMultipleSelection: false) { result in
+            importJITScript(result: result)
+        }
+    }
+
+    func importJITScript(result: Result<URL, any Error>) {
+        do {
+            let url = try result.get()
+            guard url.startAccessingSecurityScopedResource() else {
+                errorInfo = "unable to access file, startAccessingSecurityScopedResource returns false"
+                errorShow = true
+                return
+            }
+            defer { url.stopAccessingSecurityScopedResource() }
+            let data = try Data(contentsOf: url)
+            // Store the Base64-encoded string of the file content
+            model.jitLaunchScriptJs = data.base64EncodedString()
+        } catch {
+            errorInfo = "Failed to read file: \(error.localizedDescription)"
+            errorShow = true
         }
     }
 
