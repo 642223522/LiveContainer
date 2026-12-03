@@ -362,6 +362,17 @@ class LCAppModel: ObservableObject, Hashable {
 #endif
         if jitNeeded {
             if multitask, #available(iOS 17.4, *) {
+                // duo v24: with the StikJIT/StikJITLC enabler and the
+                // bundled headless payload present, mark this launch so
+                // the guest bootstrap self-attaches via the built-in
+                // StikJIT (LCBootstrap -> lcGuestPrepareJITSupport). The
+                // jitLaunch(withPID:) poke below remains as a second
+                // trigger in case the flag is consumed late.
+                if let enabler = JITEnablerType(rawValue: LCUtils.appGroupUserDefault.integer(forKey: "LCJITEnablerType")),
+                   enabler == .StikJIT || enabler == .StikJITLC,
+                   LCSharedUtils.lcStikJITHeadlessAvailable() {
+                    LCSharedUtils.lcMarkJITAutoAttach(withScript: (jitLaunchScriptJs?.isEmpty == false) ? jitLaunchScriptJs : nil)
+                }
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                     LCUtils.launchMultitaskGuestApp(appInfo.displayName()) { pidNumber, error in
                         if let error {

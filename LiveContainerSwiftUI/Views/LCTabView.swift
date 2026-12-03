@@ -1288,13 +1288,28 @@ struct LCHomeView: View, LCAppModelDelegate {
             jitLog = ""
         }
         let enableJITTask = Task {
-            let _ = await LCUtils.askForJIT(withScript: script, appName: appName, classicMode: classicMode) { newMsg in
+            let jitAttached = await LCUtils.askForJIT(withScript: script, appName: appName, classicMode: classicMode) { newMsg in
                 Task { await MainActor.run {
                     self.jitLog += "\(newMsg)\n"
                 }}
             }
-            guard let _ = JITEnablerType(rawValue: LCUtils.appGroupUserDefault.integer(forKey: "LCJITEnablerType")) else {
+            guard let enabler = JITEnablerType(rawValue: LCUtils.appGroupUserDefault.integer(forKey: "LCJITEnablerType")) else {
                 return
+            }
+            // duo v24: the built-in headless attach finished in the
+            // background and this process is now debugged -- proceed to
+            // the guest without waiting for a manual tap. If the close
+            // lands before the modal's continuation is stored it is
+            // lost, and the modal simply stays up for a manual tap.
+            if jitAttached, enabler == .StikJIT || enabler == .StikJITLC,
+               LCSharedUtils.lcStikJITHeadlessAvailable(),
+               LCSharedUtils.lcIsProcessDebugged(getpid()) {
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                if !Task.isCancelled {
+                    await MainActor.run {
+                        self.jitAlert.close(result: true)
+                    }
+                }
             }
         }
         guard let result = await jitAlert.open(), result else {
@@ -1331,6 +1346,15 @@ struct LCHomeView: View, LCAppModelDelegate {
                             UIApplication.shared.open(url)
                         }
                     }
+                    return
+                }
+
+                // duo v24: built-in headless attach. The guest bootstrap
+                // registered a Darwin poke observer; ask the guest to
+                // attach to itself via the bundled StikJITHeadless
+                // payload instead of handing a URL to StikDebug.
+                if (jitEnabler == .StikJIT || jitEnabler == .StikJITLC), LCSharedUtils.lcStikJITHeadlessAvailable() {
+                    LCSharedUtils.lcPokeJITAttach(forPID: Int32(pid), script: script)
                     return
                 }
 

@@ -596,6 +596,14 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // Overwrite CFBundle
     overwriteMainCFBundle();
 
+    // duo v24: register headless-JIT support for this guest (Darwin poke
+    // observer + launch-flag self-attach) before the guest's own code
+    // runs. The builtin SideStore/StikDebug guests are not JIT targets.
+    if (!isSideStore && !isStikDebug) {
+        NSString *jitAppName = appBundle.infoDictionary[@"CFBundleDisplayName"] ?: appBundle.infoDictionary[@"CFBundleName"] ?: appBundle.bundleIdentifier;
+        [LCSharedUtils lcGuestPrepareJITSupport:jitAppName];
+    }
+
     // Overwrite executable info
     if(!appBundle.executablePath) {
         return @"App's executable path not found. Please try force re-signing or reinstalling this app.";

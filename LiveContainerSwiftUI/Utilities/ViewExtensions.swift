@@ -74,6 +74,21 @@ extension View {
     }
 }
 
+// duo v24: presenting from the window's root view controller silently
+// fails when the root already presents something (our pages are often
+// SwiftUI sheets hosted by the root). Walk to the topmost presented
+// controller before presenting -- the same fix as the v23.3 JIT script
+// picker in LCAppSettingsView.
+extension UIViewController {
+    var lcTopmostPresentedViewController: UIViewController {
+        var top = self
+        while let presented = top.presentedViewController {
+            top = presented
+        }
+        return top
+    }
+}
+
 public struct DocModifier: ViewModifier {
     @EnvironmentObject var sceneDelegate: SceneDelegate
     @State private var docController: UIDocumentPickerViewController?
@@ -102,7 +117,7 @@ public struct DocModifier: ViewModifier {
                 controller.allowsMultipleSelection = multiple
                 controller.delegate = delegate
                 self.docController = controller
-                sceneDelegate.window?.rootViewController?.present(controller, animated: true)
+                sceneDelegate.window?.rootViewController?.lcTopmostPresentedViewController.present(controller, animated: true)
             } else if !isPresented, let docController = docController {
                 docController.dismiss(animated: true)
                 self.docController = nil
@@ -152,7 +167,7 @@ public struct TextFieldAlertModifier: ViewModifier {
             if isPresented, alertController == nil {
                 let alertController = makeAlertController()
                 self.alertController = alertController
-                sceneDelegate.window?.rootViewController?.present(alertController, animated: true)
+                sceneDelegate.window?.rootViewController?.lcTopmostPresentedViewController.present(alertController, animated: true)
             } else if !isPresented, let alertController = alertController {
                 alertController.dismiss(animated: true)
                 self.alertController = nil

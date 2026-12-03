@@ -375,6 +375,25 @@ extension LCUtils {
             }
             
         } else if jitEnabler == .StikJIT || jitEnabler == .StikJITLC {
+            // duo v24: built-in headless attach (route A). With the
+            // bundled StikJITHeadless payload present, this process
+            // attaches a debugger to itself in the background -- no
+            // StikDebug window and no URL hand-off. Classic-mode guests
+            // run in this process, so the CS_DEBUGGED flag set here is
+            // exactly what the guest bootstrap waits for. Falls through
+            // to the upstream hand-off below when the payload is missing.
+            if LCSharedUtils.lcStikJITHeadlessAvailable() {
+                onServerMessage?("JIT acquisition will continue in the built-in StikJIT (background).")
+                let attached = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                    LCSharedUtils.lcAttachJIT(forPID: getpid(), appName: appName ?? "", script: script) { success, message in
+                        if let message {
+                            onServerMessage?(message)
+                        }
+                        continuation.resume(returning: success)
+                    }
+                }
+                return attached
+            }
             var launchURLStr = "stikjit://enable-jit?bundle-id=\(Bundle.main.bundleIdentifier!)"
 
             if let script = script, !script.isEmpty {

@@ -873,6 +873,15 @@ public struct MultitaskDockSwiftView: View {
                                 showGamepadPage = true
                             }
 
+                        // duo v24: built-in JIT button. Pokes the
+                        // frontmost guest to self-attach via the bundled
+                        // StikJITHeadless payload; feedback comes from
+                        // the guest's recorded attach result.
+                        DuoJITButtonView()
+                            .onTapGesture {
+                                DuoJITDockState.shared.pokeCurrentGuest()
+                            }
+
                         ForEach(dockManager.apps) { app in
                             AppIconView(app: app)
                         }
@@ -1235,6 +1244,94 @@ struct LoadingIconView: View {
             ProgressView()
                 .progressViewStyle(CircularProgressViewStyle(tint: .white))
                 .scaleEffect(1.2)
+        }
+    }
+}
+
+// MARK: - Built-in JIT Button (duo v24)
+// Pokes the frontmost multitask guest to self-attach via the bundled
+// StikJITHeadless payload (no StikDebug window). The guest records its
+// attach result in the app-group defaults (lcRecordJITResultForApp);
+// this state polls for a result newer than the poke and drives the
+// button's attaching / success / failure feedback.
+@available(iOS 16.0, *)
+final class DuoJITDockState: ObservableObject {
+    static let shared = DuoJITDockState()
+    enum Phase {
+        case idle, attaching, success, failure
+    }
+    @Published var phase: Phase = .idle
+    private var pollTask: Task<Void, Never>?
+
+    func pokeCurrentGuest() {
+        LCSharedUtils.lcPokeJITAttach(forPID: 0, script: nil)
+        phase = .attaching
+        pollTask?.cancel()
+        let start = Date()
+        pollTask = Task {
+            while !Task.isCancelled {
+                if let result = LCSharedUtils.lcLastJITResult(),
+                   let ts = (result["ts"] as? NSNumber)?.doubleValue,
+                   ts >= start.timeIntervalSince1970 - 1 {
+                    let ok = (result["success"] as? NSNumber)?.boolValue ?? false
+                    await MainActor.run {
+                        self.phase = ok ? .success : .failure
+                    }
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    await MainActor.run {
+                        if self.phase == .success || self.phase == .failure {
+                            self.phase = .idle
+                        }
+                    }
+                    return
+                }
+                if Date().timeIntervalSince(start) > 240 {
+                    await MainActor.run {
+                        self.phase = .failure
+                    }
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    await MainActor.run {
+                        if self.phase == .failure {
+                            self.phase = .idle
+                        }
+                    }
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+        }
+    }
+}
+
+@available(iOS 16.0, *)
+struct DuoJITButtonView: View {
+    @EnvironmentObject var dockManager: MultitaskDockManager
+    @ObservedObject private var state = DuoJITDockState.shared
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(Color.black.opacity(0.45))
+                .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 1))
+                .frame(width: dockManager.adaptiveButtonSize, height: dockManager.adaptiveButtonSize)
+
+            switch state.phase {
+            case .attaching:
+                ProgressView()
+                    .progressViewStyle(CircularProgressViewStyle(tint: .yellow))
+            case .success:
+                Image(systemName: "bolt.fill")
+                    .foregroundColor(.green)
+                    .font(.system(size: dockManager.adaptiveButtonSize * 0.38, weight: .semibold))
+            case .failure:
+                Image(systemName: "bolt.slash.fill")
+                    .foregroundColor(.red)
+                    .font(.system(size: dockManager.adaptiveButtonSize * 0.38, weight: .semibold))
+            case .idle:
+                Image(systemName: "bolt")
+                    .foregroundColor(.white)
+                    .font(.system(size: dockManager.adaptiveButtonSize * 0.38, weight: .semibold))
+            }
         }
     }
 }

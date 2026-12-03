@@ -83,6 +83,20 @@ fi
 ldid -S"" ./Payload/LiveContainer.app/Frameworks/StikDebugApp.framework/StikDebug
 cp ./.github/sidelc/LCAppInfo-StikDebug.plist ./Payload/LiveContainer.app/Frameworks/StikDebugApp.framework/LCAppInfo.plist
 
+# duo v24: bundle the StikJIT + StikJITHeadless frameworks (lifted from
+# the community Ultimate package, staged on this fork's "stikjit-frameworks"
+# release) for the built-in headless JIT attach. Both binaries are already
+# dylibs, so no dylibify -- just drop them into Frameworks and fake-sign.
+mkdir -p tmp/stikjit
+cd tmp/stikjit
+wget https://github.com/642223522/LiveContainer/releases/download/stikjit-frameworks/StikJITFrameworks.zip
+unzip -o StikJITFrameworks.zip
+cd ../..
+cp -r ./tmp/stikjit/StikJIT.framework ./Payload/LiveContainer.app/Frameworks/
+cp -r ./tmp/stikjit/StikJITHeadless.framework ./Payload/LiveContainer.app/Frameworks/
+ldid -S"" ./Payload/LiveContainer.app/Frameworks/StikJIT.framework/StikJIT
+ldid -S"" ./Payload/LiveContainer.app/Frameworks/StikJITHeadless.framework/StikJITHeadless
+
 # copy intents
 cp ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/Intents.intentdefinition ./Payload/LiveContainer.app/
 cp ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/ViewApp.intentdefinition ./Payload/LiveContainer.app/

@@ -1,4 +1,5 @@
 @import UIKit;
+#import <objc/message.h>
 #import "LCSharedUtils.h"
 #import "UIKitPrivate.h"
 #import "../LiveContainer/utils.h"
@@ -852,6 +853,10 @@ static const CGFloat LCDuoDockPadding = 6.0;
 @property (nonatomic, strong) UIView *containerView;
 @property (nonatomic, assign) BOOL installed;
 @property (nonatomic, assign) BOOL expanded;
+// duo v24: classic-side JIT button state (0 idle, 1 attaching,
+// 2 success flash, 3 failure flash)
+@property (nonatomic, weak) UIButton *jitButton;
+@property (nonatomic, assign) NSInteger jitState;
 @property (nonatomic, assign) LCDuoDockEdge edge;
 @property (nonatomic, assign) CGFloat yRatio;
 @property (nonatomic, assign) CGFloat xRatio;
@@ -992,8 +997,9 @@ static const CGFloat LCDuoDockPadding = 6.0;
         self.containerView.layer.cornerRadius = 15.0;
         self.containerView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.5];
     } else if (horizontal) {
-        // Horizontal row along the top/bottom edge: same three slots in the
-        // same order as the vertical column (collapse, RETURN, gamepad).
+        // Horizontal row along the top/bottom edge: same slots in the
+        // same order as the vertical column (collapse, RETURN, gamepad,
+        // JIT).
         CGFloat x = LCDuoDockPadding;
         NSString *collapseSymbol = (self.edge == LCDuoDockEdgeTop) ? @"chevron.up" : @"chevron.down";
         UIButton *collapseButton = [self makeDiscButtonWithSymbol:collapseSymbol action:@selector(toggleExpanded)];
@@ -1009,6 +1015,16 @@ static const CGFloat LCDuoDockPadding = 6.0;
         // Reserved gamepad slot, same as the vertical column.
         UIView *gamepadSlot = [[UIView alloc] initWithFrame:CGRectMake(x, LCDuoDockPadding, LCDuoDockButtonSize, LCDuoDockButtonSize)];
         [self.containerView addSubview:gamepadSlot];
+        x += LCDuoDockButtonSize + LCDuoDockSpacing;
+
+        // duo v24: JIT slot, mirroring the host dock's JIT button. A
+        // classic guest runs in the host main process, so it can attach
+        // to its own PID directly.
+        UIButton *jitButton = [self makeDiscButtonWithSymbol:@"bolt" action:@selector(jitAttach)];
+        jitButton.frame = CGRectMake(x, LCDuoDockPadding, LCDuoDockButtonSize, LCDuoDockButtonSize);
+        [self.containerView addSubview:jitButton];
+        self.jitButton = jitButton;
+        [self applyJITState];
 
         self.containerView.layer.cornerRadius = 20.0;
         self.containerView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.68];
@@ -1029,6 +1045,14 @@ static const CGFloat LCDuoDockPadding = 6.0;
         // from the guest layer, so this stays an empty spacer.
         UIView *gamepadSlot = [[UIView alloc] initWithFrame:CGRectMake(LCDuoDockPadding, y, LCDuoDockButtonSize, LCDuoDockButtonSize)];
         [self.containerView addSubview:gamepadSlot];
+        y += LCDuoDockButtonSize + LCDuoDockSpacing;
+
+        // duo v24: JIT slot, same as the horizontal row.
+        UIButton *jitButton = [self makeDiscButtonWithSymbol:@"bolt" action:@selector(jitAttach)];
+        jitButton.frame = CGRectMake(LCDuoDockPadding, y, LCDuoDockButtonSize, LCDuoDockButtonSize);
+        [self.containerView addSubview:jitButton];
+        self.jitButton = jitButton;
+        [self applyJITState];
 
         self.containerView.layer.cornerRadius = 20.0;
         self.containerView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.68];
@@ -1044,7 +1068,7 @@ static const CGFloat LCDuoDockPadding = 6.0;
     if (size.width <= 0 || size.height <= 0) {
         return;
     }
-    CGFloat barLength = LCDuoDockPadding * 2 + LCDuoDockButtonSize * 3 + LCDuoDockSpacing * 2;
+    CGFloat barLength = LCDuoDockPadding * 2 + LCDuoDockButtonSize * 4 + LCDuoDockSpacing * 3;
     CGFloat width, height, centerX, centerY;
     if ([self isHorizontalEdge]) {
         width = self.expanded ? barLength : LCDuoDockTabHeight;
@@ -1091,6 +1115,77 @@ static const CGFloat LCDuoDockPadding = 6.0;
     }
     [NSUserDefaults.lcUserDefaults setObject:@"ui" forKey:@"selected"];
     [NSClassFromString(@"LCSharedUtils") launchToGuestAppWithClassicMode:0];
+}
+
+// duo v24: classic-side JIT button. The classic guest shares the host
+// main process, so this calls the host's headless attach for our own
+// PID via runtime lookup (TweakLoader does not link LCSharedUtils).
+- (void)applyJITState {
+    UIButton *button = self.jitButton;
+    if (!button) {
+        return;
+    }
+    NSString *symbol = @"bolt";
+    UIColor *tint = UIColor.whiteColor;
+    switch (self.jitState) {
+        case 1: symbol = @"bolt.fill"; tint = UIColor.systemYellowColor; break;
+        case 2: symbol = @"bolt.fill"; tint = UIColor.systemGreenColor; break;
+        case 3: symbol = @"bolt.slash.fill"; tint = UIColor.systemRedColor; break;
+        default: break;
+    }
+    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:14.0 weight:UIImageSymbolWeightSemibold];
+    [button setImage:[UIImage systemImageNamed:symbol withConfiguration:config] forState:UIControlStateNormal];
+    button.tintColor = tint;
+}
+
+- (void)jitAttach {
+    if (self.dragDistance > 8.0) {
+        self.dragDistance = 0;
+        return;
+    }
+    if (self.jitState == 1) {
+        return;
+    }
+    Class utils = NSClassFromString(@"LCSharedUtils");
+    SEL debuggedSel = @selector(lcIsProcessDebugged:);
+    SEL attachSel = @selector(lcAttachJITForPID:appName:script:completion:);
+    if (!utils || ![utils respondsToSelector:debuggedSel] || ![utils respondsToSelector:attachSel]) {
+        self.jitState = 3;
+        [self applyJITState];
+        [self resetJITStateLater];
+        return;
+    }
+    BOOL (*isDebugged)(id, SEL, pid_t) = (BOOL (*)(id, SEL, pid_t))objc_msgSend;
+    if (isDebugged(utils, debuggedSel, getpid())) {
+        self.jitState = 2;
+        [self applyJITState];
+        [self resetJITStateLater];
+        return;
+    }
+    self.jitState = 1;
+    [self applyJITState];
+    NSString *appName = NSBundle.mainBundle.infoDictionary[@"CFBundleDisplayName"] ?: NSBundle.mainBundle.infoDictionary[@"CFBundleName"] ?: @"";
+    __weak typeof(self) weakSelf = self;
+    void (^completion)(BOOL, NSString *) = ^(BOOL success, NSString *message) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            weakSelf.jitState = success ? 2 : 3;
+            [weakSelf applyJITState];
+            [weakSelf resetJITStateLater];
+        });
+    };
+    void (*attach)(id, SEL, pid_t, NSString *, NSString *, void (^)(BOOL, NSString *)) =
+        (void (*)(id, SEL, pid_t, NSString *, NSString *, void (^)(BOOL, NSString *)))objc_msgSend;
+    attach(utils, attachSel, getpid(), appName, nil, completion);
+}
+
+- (void)resetJITStateLater {
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (weakSelf.jitState == 2 || weakSelf.jitState == 3) {
+            weakSelf.jitState = 0;
+            [weakSelf applyJITState];
+        }
+    });
 }
 
 - (void)handlePan:(UIPanGestureRecognizer *)recognizer {
