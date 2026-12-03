@@ -1134,11 +1134,22 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                             (sharedModel.multiLCStatus != 2 || app.appInfo.isShared)
                         }) {
                             Task { await openWebView(urlString: url.absoluteString) }
+                        } else if UserDefaults.stikDebugExist() {
+                            // duo v23.2: the builtin StikDebug guest is not
+                            // in the installed-guest registry scanned above;
+                            // hand the request to the builtin guest, which
+                            // receives the URL as its launch URL.
+                            LCUtils.openStikDebug(delegate: self, urlStr: url.absoluteString)
                         } else {
                             errorInfo = "StikDebug is not found. Please install it first and switch it to shared app."
                             errorShow = true
                             return
                         }
+                    } else if UserDefaults.stikDebugExist(), !UIApplication.shared.canOpenURL(URL(string: "stikjit://")!) {
+                        // duo v23.2: no standalone StikDebug answers the
+                        // stikjit scheme, so the system open would fail
+                        // silently; hand the request to the builtin guest.
+                        LCUtils.openStikDebug(delegate: self, urlStr: url.absoluteString)
                     } else {
                         UIApplication.shared.open(url)
                     }

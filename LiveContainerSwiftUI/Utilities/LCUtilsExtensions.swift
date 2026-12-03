@@ -399,6 +399,17 @@ extension LCUtils {
                     }
                 }
                 guard let appToLaunch else {
+                    // duo v23.2: the StikJITLC lookup only scans guest apps
+                    // installed under Documents/Applications; the builtin
+                    // StikDebug guest is synthesized from
+                    // BuiltInStikDebugAppInfo and never appears in that
+                    // registry. Hand the request to the builtin guest
+                    // instead of failing here.
+                    if UserDefaults.stikDebugExist() {
+                        onServerMessage?("JIT acquisition will continue in the built-in StikDebug.")
+                        openStikDebug(urlStr: launchURLStr)
+                        return false
+                    }
                     onServerMessage?("StikDebug is not installed in LiveContainer.")
                     return false
                 }
@@ -432,7 +443,19 @@ extension LCUtils {
                 launchURL = URL(string: launchURLStr)!
                 onServerMessage?("JIT acquisition will continue in StikDebug.")
             }
-            await UIApplication.shared.open(launchURL)
+            // duo v23.2: with only the builtin StikDebug guest present, no
+            // app on the system answers the stikjit scheme, so the system
+            // open below fails silently and the launch stalls on the JIT
+            // waiting page. Hand the request to the builtin guest instead;
+            // it receives the URL as its launch URL, like the builtin
+            // SideStore does. A standalone StikDebug (canOpenURL == true)
+            // keeps the upstream system-open behavior.
+            if jitEnabler == .StikJIT, UserDefaults.stikDebugExist(), !UIApplication.shared.canOpenURL(URL(string: "stikjit://")!) {
+                onServerMessage?("JIT acquisition will continue in the built-in StikDebug.")
+                openStikDebug(urlStr: launchURLStr)
+            } else {
+                await UIApplication.shared.open(launchURL)
+            }
         } else if jitEnabler == .SideStore {
             onServerMessage?("JIT acquisition will continue in SideStore.")
             let launchURL = URL(string: "sidestore://enable-jit?bundle-id=\(Bundle.main.bundleIdentifier!)")!
