@@ -63,6 +63,26 @@ fi
 ldid -S"" ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore
 cp ./.github/sidelc/LCAppInfo.plist ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/
 
+# duo v23: bundle StikDebug (official release 3.2.2) as a builtin guest,
+# staged the same way as the zh SideStore above: the unmodified official IPA
+# is kept on this fork's "stikdebug" release; dylibify its executable,
+# fake-sign it and drop in our LCAppInfo so LC treats it as a builtin app.
+mkdir -p tmp/stik
+cd tmp/stik
+wget https://github.com/642223522/LiveContainer/releases/download/stikdebug/StikDebug.ipa
+unzip -o StikDebug.ipa
+cd ../..
+mv ./tmp/stik/Payload/StikDebug.app ./Payload/LiveContainer.app/Frameworks/StikDebugApp.framework
+if otool -hv ./Payload/LiveContainer.app/Frameworks/StikDebugApp.framework/StikDebug | grep -q DYLIB; then
+  echo "StikDebug binary already dylibified, skipping dylibify"
+else
+  ./dylibify ./Payload/LiveContainer.app/Frameworks/StikDebugApp.framework/StikDebug ./Payload/LiveContainer.app/Frameworks/StikDebugApp.framework/StikDebug.dylib
+  rm ./Payload/LiveContainer.app/Frameworks/StikDebugApp.framework/StikDebug
+  mv ./Payload/LiveContainer.app/Frameworks/StikDebugApp.framework/StikDebug.dylib ./Payload/LiveContainer.app/Frameworks/StikDebugApp.framework/StikDebug
+fi
+ldid -S"" ./Payload/LiveContainer.app/Frameworks/StikDebugApp.framework/StikDebug
+cp ./.github/sidelc/LCAppInfo-StikDebug.plist ./Payload/LiveContainer.app/Frameworks/StikDebugApp.framework/LCAppInfo.plist
+
 # copy intents
 cp ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/Intents.intentdefinition ./Payload/LiveContainer.app/
 cp ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/ViewApp.intentdefinition ./Payload/LiveContainer.app/

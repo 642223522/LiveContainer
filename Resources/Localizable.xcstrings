@@ -26731,6 +26731,23 @@
         }
       }
     },
+    "lc.settings.openStikDebug" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open StikDebug"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开 StikDebug"
+          }
+        }
+      }
+    },
     "lc.settings.redirectURLToHost" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -31542,6 +31559,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "SideStore"
+          }
+        }
+      }
+    },
+    "lc.home.stikDebug" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "StikDebug"
           }
         }
       }

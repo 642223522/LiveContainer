@@ -247,10 +247,24 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                             helpPresent = true
                         }
                     }
-                    
+
 
                 }
-                
+
+                // duo v23: toolbar entry to the builtin StikDebug, next to SideStore's
+                ToolbarItem(placement: .topBarLeading) {
+                    if(UserDefaults.stikDebugExist()) {
+                        Button {
+                            LCUtils.openStikDebug(delegate: self)
+                        } label: {
+                            IconImageView(icon: BuiltInStikDebugAppInfo.shared.iconIsDarkIcon(darkModeIcon))
+                                .frame(width: UIFont.preferredFont(forTextStyle: .body).lineHeight, height: UIFont.preferredFont(forTextStyle: .body).lineHeight)
+
+                        }
+                    }
+
+                }
+
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("lc.appList.openLink".loc, systemImage: "link", action: {
                         Task { await onOpenWebViewTapped() }
@@ -1009,6 +1023,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         
         if appFound == nil && bundleId == "builtinSideStore" {
             appFound = LCAppModel(appInfo: BuiltInSideStoreAppInfo.shared)
+        }
+
+        if appFound == nil && bundleId == "builtinStikDebug" {
+            appFound = LCAppModel(appInfo: BuiltInStikDebugAppInfo.shared)
         }
         
         if isFoundAppLocked && !sharedModel.isHiddenAppUnlocked {

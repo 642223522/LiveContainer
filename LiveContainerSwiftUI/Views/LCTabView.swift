@@ -288,6 +288,8 @@ private enum LCDesktopItemKind {
     case settings
     // duo v18: entry to the builtin SideStore, shown only when it exists
     case sideStore
+    // duo v23: entry to the builtin StikDebug, shown only when it exists
+    case stikDebug
     // duo v17: placeholder cell shown while a desktop install runs
     case installing
 }
@@ -677,6 +679,8 @@ struct LCHomeView: View, LCAppModelDelegate {
             )
         case .sideStore:
             sideStoreCellContent()
+        case .stikDebug:
+            stikDebugCellContent()
         }
     }
 
@@ -829,6 +833,9 @@ struct LCHomeView: View, LCAppModelDelegate {
         all.append(LCDesktopItem(id: "sys.settings", kind: .settings, app: nil))
         if UserDefaults.sideStoreExist() {
             all.append(LCDesktopItem(id: "sys.sidestore", kind: .sideStore, app: nil))
+        }
+        if UserDefaults.stikDebugExist() {
+            all.append(LCDesktopItem(id: "sys.stikdebug", kind: .stikDebug, app: nil))
         }
 
         let positions = loadPositions()
@@ -1045,6 +1052,26 @@ struct LCHomeView: View, LCAppModelDelegate {
                     }
                 }
             }
+        case .stikDebug:
+            stikDebugCellContent()
+            .contentShape(Rectangle())
+            .apply { view in
+                if editing {
+                    view
+                } else {
+                    view.onTapGesture {
+                        LCUtils.openStikDebug(delegate: self)
+                    }
+                    .contextMenu {
+                        Button {
+                            editing = true
+                        } label: {
+                            Label("lc.common.move".loc, systemImage: "hand.draw")
+                        }
+                        pageMoveMenuItems(item, capacity: capacity)
+                    }
+                }
+            }
         }
     }
 
@@ -1107,6 +1134,22 @@ struct LCHomeView: View, LCAppModelDelegate {
             IconImageView(icon: BuiltInSideStoreAppInfo.shared.iconIsDarkIcon(darkModeIcon) ?? UIImage())
                 .frame(width: 62, height: 62)
             Text("lc.home.sideStore".loc)
+                .font(.system(size: 12))
+                .foregroundColor(.white)
+                .shadow(color: .black.opacity(0.5), radius: 2, x: 0, y: 1)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .frame(height: 30, alignment: .top)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    // duo v23: desktop entry to the builtin StikDebug, with its real app icon
+    private func stikDebugCellContent() -> some View {
+        VStack(spacing: 5) {
+            IconImageView(icon: BuiltInStikDebugAppInfo.shared.iconIsDarkIcon(darkModeIcon) ?? UIImage())
+                .frame(width: 62, height: 62)
+            Text("lc.home.stikDebug".loc)
                 .font(.system(size: 12))
                 .foregroundColor(.white)
                 .shadow(color: .black.opacity(0.5), radius: 2, x: 0, y: 1)

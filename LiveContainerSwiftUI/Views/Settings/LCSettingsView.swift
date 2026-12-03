@@ -91,6 +91,15 @@ struct LCSettingsView: View {
                         }
                     }
                 }
+                if UserDefaults.stikDebugExist() {
+                    Section {
+                        Button {
+                            LCUtils.openStikDebug()
+                        } label: {
+                            Text("lc.settings.openStikDebug".loc)
+                        }
+                    }
+                }
                 if sharedModel.multiLCStatus != 2 {
                     Section{
                         if !certificateDataFound {
